@@ -65,7 +65,8 @@ export function EmployeeList({ employees, currencySymbol, query, status }: { emp
                     </span>
                   ) : null}
                   {toPaise(e.advancesThisMonth) > 0 ? <span className="block text-xs text-amber-700 tabular-nums dark:text-amber-300">Took {formatMoney(e.advancesThisMonth, currencySymbol)} this month</span> : null}
-                  {e.monthlySalary && (toPaise(e.absenceCutThisMonth) > 0 || toPaise(e.advancesThisMonth) > 0) ? (
+                  {toPaise(e.holidayExtraThisMonth) > 0 ? <span className="block text-xs text-emerald-700 tabular-nums dark:text-emerald-300">+ {formatMoney(e.holidayExtraThisMonth, currencySymbol)} for Holidays worked</span> : null}
+                  {e.monthlySalary && (toPaise(e.absenceCutThisMonth) > 0 || toPaise(e.advancesThisMonth) > 0 || toPaise(e.holidayExtraThisMonth) > 0) ? (
                     <span className="block text-xs font-medium tabular-nums">To pay {formatMoney(toPay(e), currencySymbol)}</span>
                   ) : null}
                 </span>
@@ -144,9 +145,9 @@ export function EmployeeList({ employees, currencySymbol, query, status }: { emp
   );
 }
 
-/** Salary − attendance cut − advances, for this month so far. */
+/** Salary − attendance cut − advances + extra for Holidays worked, for this month so far. */
 function toPay(e: EmployeeListItem) {
-  return fromPaise(toPaise(e.monthlySalary) - toPaise(e.absenceCutThisMonth) - toPaise(e.advancesThisMonth));
+  return fromPaise(toPaise(e.monthlySalary) - toPaise(e.absenceCutThisMonth) - toPaise(e.advancesThisMonth) + toPaise(e.holidayExtraThisMonth));
 }
 
 /** The manager's list: names only, each opening the page where advances are noted. */

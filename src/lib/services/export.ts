@@ -257,6 +257,7 @@ async function salariesSheets(p: Params, actor: SessionUser): Promise<Sheet[]> {
           const taken = advanceBy.get(e.id) ?? 0;
           const att = attendanceBy.get(e.id);
           const cut = toPaise(att?.deduction);
+          const extra = toPaise(att?.extraPay);
           return {
             Employee: e.name,
             Designation: e.designation,
@@ -271,7 +272,9 @@ async function salariesSheets(p: Params, actor: SessionUser): Promise<Sheet[]> {
             "Days cut": att ? att.cutDays : null,
             "Pay cut for days off": Number(fromPaise(cut)),
             "Advances taken": Number(fromPaise(taken)),
-            "To pay (salary − cut − advances)": e.monthlySalary ? Number(fromPaise(salary - cut - taken)) : null,
+            "Weeks worked without Holiday": att ? att.workedWeeks.length : null,
+            "Extra for Holidays worked": Number(fromPaise(extra)),
+            "To pay (salary − cut − advances + extra)": e.monthlySalary ? Number(fromPaise(salary - cut - taken + extra)) : null,
             "Salary paid": Number(fromPaise(paidBy.get(e.id) ?? 0)),
             Status: e.isActive ? "Working" : "Left",
           };
@@ -289,6 +292,7 @@ async function salariesSheets(p: Params, actor: SessionUser): Promise<Sheet[]> {
         "For month": s.periodMonth,
         "Cut for days off": s.absenceDeducted ? Number(s.absenceDeducted) : null,
         "Advances deducted": s.advanceDeducted ? Number(s.advanceDeducted) : null,
+        "Extra for Holidays worked": s.holidayExtraPaid ? Number(s.holidayExtraPaid) : null,
         "Amount paid": Number(s.amount),
         Method: s.paymentMethod,
         Note: s.note,

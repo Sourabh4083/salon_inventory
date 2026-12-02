@@ -453,6 +453,8 @@ export const salaryPaymentSchema = z.object({
   advanceDeducted: moneyInput,
   /** Pay cut for absent days / unpaid leave that month, subtracted from this payment. */
   absenceDeducted: moneyInput,
+  /** Extra pay for weeks worked without a Holiday that the owner chose to pay. */
+  holidayExtraPaid: moneyInput,
 });
 export type SalaryPaymentInput = z.input<typeof salaryPaymentSchema>;
 

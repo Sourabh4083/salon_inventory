@@ -1,11 +1,12 @@
 import { prisma } from "@/lib/db";
-import type { AttendanceStatus } from "@/generated/prisma/enums";
+import type { Prisma } from "@/generated/prisma/client";
+import type { AttendanceStatus, HolidayWeekChoice } from "@/generated/prisma/enums";
 import { AppError } from "@/lib/errors";
 import { can } from "@/lib/permissions";
 import { recordAudit } from "@/lib/services/audit";
 import { fromPaise, toPaise } from "@/lib/money";
 import { monthRange, startOfDay, toDateParam, toMonthParam } from "@/lib/dates";
-import { addDaysInZone, zonedParts } from "@/lib/timezone";
+import { addDaysInZone, addMonthsInZone, zonedParts } from "@/lib/timezone";
 import { formatDate } from "@/lib/format";
 import type { SessionUser } from "@/lib/auth/session";
 import type { AttendanceMarkData } from "@/lib/validation/schemas";
@@ -19,7 +20,17 @@ import type { AttendanceMarkData } from "@/lib/validation/schemas";
  *  - Leave is cut unless the owner marks it paid.
  * Holiday and Leave may be added ahead of time. A day nobody marked is shown as
  * "not marked" and is not cut.
+ *
+ * A week worked without a Holiday (all 7 days Present or Half day) is the owner's to
+ * decide: Pay extra (one more day's pay, in the month the week's Sunday falls in) or
+ * Save Holiday (one more Holiday to take in a later week, within 3 months).
  */
+
+/** How long a saved Holiday can be used, counted from the Sunday of the week it was saved in. */
+export const SAVED_HOLIDAY_MONTHS = 3;
+
+/** Statuses that count as working that day, for "worked the whole week without a Holiday". */
+const WORKED: ReadonlySet<AttendanceStatus> = new Set(["PRESENT", "HALF_DAY"]);
 
 /** How far back the manager may mark or change; older days are the owner's. */
 export const MANAGER_BACKDATE_DAYS = 6;
@@ -36,7 +47,26 @@ export type AttendanceDayRow = {
   markedByName: string | null;
   /** Another day this week already marked Holiday ("2026-09-29"), if any. */
   holidayOn: string | null;
+  /** Saved Holidays this person could use on this day for a second Holiday in the week. */
+  savedHolidays: number;
 };
+
+/** A Monday–Sunday week worked without a Holiday. */
+export type WorkedWeek = {
+  /** Monday, "2026-11-02". */
+  weekStart: string;
+  /** Sunday, "2026-11-08". */
+  weekEnd: string;
+  /** The owner's choice; null = not decided yet (neither paid nor saved). */
+  choice: HolidayWeekChoice | null;
+  /** SAVE only: the day the saved Holiday was taken. */
+  usedOn: string | null;
+  /** SAVE only: the last day it can be taken. */
+  expiresOn: string | null;
+};
+
+/** A saved Holiday not used yet. */
+export type SavedHolidayDTO = { weekStart: string; weekEnd: string; expiresOn: string };
 
 export type AttendanceRecordDTO = {
   id: string;
@@ -69,6 +99,12 @@ export type AttendanceSummary = {
   cutDays: number;
   perDay: string | null;
   deduction: string;
+  /** Weeks worked without a Holiday whose Sunday is in this month. */
+  workedWeeks: WorkedWeek[];
+  /** Of those, the weeks the owner chose to pay. */
+  extraPayWeeks: number;
+  /** One day's pay for each of them. */
+  extraPay: string;
 };
 
 function assertCanMark(actor: SessionUser) {
@@ -121,6 +157,7 @@ export async function getDayAttendance(date: Date, actor: SessionUser): Promise<
   ]);
   const byEmployee = new Map(records.map((r) => [r.employeeId, r]));
   const holidayBy = new Map(holidays.map((h) => [h.employeeId, toDateParam(h.date)]));
+  const saved = await savedHolidaysAvailable(prisma, employees.map((e) => e.id), day);
   return employees.map((e) => {
     const r = byEmployee.get(e.id);
     return {
@@ -132,8 +169,122 @@ export async function getDayAttendance(date: Date, actor: SessionUser): Promise<
       leavePaid: r?.leavePaid ?? null,
       markedByName: r?.markedBy.name ?? null,
       holidayOn: holidayBy.get(e.id) ?? null,
+      savedHolidays: saved.get(e.id)?.length ?? 0,
     };
   });
+}
+
+/* ---------- Weeks worked without a Holiday ---------- */
+
+/** Last day a Holiday saved in the week starting on this Monday can be taken. */
+export function savedHolidayExpiry(weekStartDay: Date): Date {
+  return addMonthsInZone(addDaysInZone(weekStartDay, 6), SAVED_HOLIDAY_MONTHS);
+}
+
+type Db = Prisma.TransactionClient | typeof prisma;
+
+/**
+ * Saved Holidays each employee could take on this day: saved in an earlier week, not
+ * used yet and not run out. Oldest first, so the one closest to running out is used first.
+ */
+async function savedHolidaysAvailable(db: Db, employeeIds: string[], day: Date): Promise<Map<string, { id: string; weekStart: Date }[]>> {
+  const out = new Map<string, { id: string; weekStart: Date }[]>();
+  if (!employeeIds.length) return out;
+  const rows = await db.holidayWeek.findMany({
+    where: { employeeId: { in: employeeIds }, choice: "SAVE", usedBy: { is: null }, weekStart: { lt: weekStart(day) } },
+    orderBy: { weekStart: "asc" },
+    select: { id: true, employeeId: true, weekStart: true },
+  });
+  for (const r of rows) {
+    if (savedHolidayExpiry(r.weekStart) < day) continue;
+    const list = out.get(r.employeeId) ?? [];
+    list.push({ id: r.id, weekStart: r.weekStart });
+    out.set(r.employeeId, list);
+  }
+  return out;
+}
+
+/** Mondays of the weeks whose Sunday falls between these two days. */
+function mondaysEndingBetween(from: Date, to: Date): { first: Date; last: Date } {
+  const first = weekStart(from);
+  let last = weekStart(to);
+  if (addDaysInZone(last, 6) > startOfDay(to)) last = addDaysInZone(last, -7);
+  return { first, last };
+}
+
+type EmploymentDates = { id: string; joinedAt: Date | null; leftAt: Date | null };
+
+/**
+ * Weeks (Monday `first` to Monday `last`) each employee worked all 7 days, Present or
+ * Half day, with what the owner chose. A week counts once it is over, and only if the
+ * person was with the shop the whole week.
+ */
+async function workedWeeks(employees: EmploymentDates[], first: Date, last: Date, now: Date): Promise<Map<string, WorkedWeek[]>> {
+  const out = new Map<string, WorkedWeek[]>();
+  if (!employees.length || last < first) return out;
+  const ids = employees.map((e) => e.id);
+  const today = startOfDay(now);
+  const [records, decisions] = await Promise.all([
+    prisma.attendance.findMany({ where: { employeeId: { in: ids }, date: { gte: first, lte: addDaysInZone(last, 6) } }, select: { employeeId: true, date: true, status: true } }),
+    prisma.holidayWeek.findMany({ where: { employeeId: { in: ids }, weekStart: { gte: first, lte: last } }, include: { usedBy: { select: { date: true } } } }),
+  ]);
+  const worked = new Set(records.filter((r) => WORKED.has(r.status)).map((r) => `${r.employeeId}|${toDateParam(r.date)}`));
+  const decided = new Map(decisions.map((d) => [`${d.employeeId}|${toDateParam(d.weekStart)}`, d]));
+  for (const e of employees) {
+    const weeks: WorkedWeek[] = [];
+    for (let monday = first; monday <= last; monday = addDaysInZone(monday, 7)) {
+      const sunday = addDaysInZone(monday, 6);
+      if (sunday >= today) break;
+      if (e.joinedAt && startOfDay(e.joinedAt) > monday) continue;
+      if (e.leftAt && startOfDay(e.leftAt) < sunday) continue;
+      let all = true;
+      for (let i = 0; i < 7 && all; i++) all = worked.has(`${e.id}|${toDateParam(addDaysInZone(monday, i))}`);
+      if (!all) continue;
+      const d = decided.get(`${e.id}|${toDateParam(monday)}`);
+      weeks.push({
+        weekStart: toDateParam(monday),
+        weekEnd: toDateParam(sunday),
+        choice: d?.choice ?? null,
+        usedOn: d?.usedBy ? toDateParam(d.usedBy.date) : null,
+        expiresOn: d?.choice === "SAVE" ? toDateParam(savedHolidayExpiry(monday)) : null,
+      });
+    }
+    if (weeks.length) out.set(e.id, weeks);
+  }
+  return out;
+}
+
+/** Weeks worked without a Holiday whose Sunday is in this month. */
+function workedWeeksInMonth(employees: EmploymentDates[], month: string, now: Date) {
+  const range = monthRange(month);
+  const { first, last } = mondaysEndingBetween(range.from, range.to);
+  return workedWeeks(employees, first, last, now);
+}
+
+export type PendingHolidayWeekDTO = { employeeId: string; name: string; weekStart: string; weekEnd: string };
+
+/** Owner: weeks worked without a Holiday (Sunday in this month or last) not decided yet. */
+export async function pendingHolidayWeeks(actor: SessionUser, now = new Date()): Promise<PendingHolidayWeekDTO[]> {
+  assertOwner(actor);
+  const today = startOfDay(now);
+  const from = monthRange(toMonthParam(addMonthsInZone(monthRange(toMonthParam(now)).from, -1))).from;
+  const { first, last } = mondaysEndingBetween(from, addDaysInZone(today, -1));
+  const employees = await prisma.employee.findMany({
+    where: { AND: [joinedBy(addDaysInZone(last, 6)), { OR: [{ isActive: true }, { leftAt: { gte: first } }] }] },
+    orderBy: { name: "asc" },
+    select: { id: true, name: true, joinedAt: true, leftAt: true },
+  });
+  const weeks = await workedWeeks(employees, first, last, now);
+  return employees.flatMap((e) =>
+    (weeks.get(e.id) ?? []).filter((w) => w.choice === null).map((w) => ({ employeeId: e.id, name: e.name, weekStart: w.weekStart, weekEnd: w.weekEnd })),
+  );
+}
+
+/** Saved Holidays an employee can still take, oldest first. */
+export async function savedHolidaysFor(employeeId: string, actor: SessionUser, now = new Date()): Promise<SavedHolidayDTO[]> {
+  assertCanMark(actor);
+  const list = (await savedHolidaysAvailable(prisma, [employeeId], startOfDay(now))).get(employeeId) ?? [];
+  return list.map((s) => ({ weekStart: toDateParam(s.weekStart), weekEnd: toDateParam(addDaysInZone(s.weekStart, 6)), expiresOn: toDateParam(savedHolidayExpiry(s.weekStart)) }));
 }
 
 type EmployeeForSummary = { id: string; name: string; designation: string | null; monthlySalary: { toString(): string } | null; joinedAt: Date | null; leftAt: Date | null };
@@ -158,7 +309,7 @@ export function daysInMonth(month: string): number {
   return zonedParts(monthRange(month).to).day;
 }
 
-function summarise(e: EmployeeForSummary, records: RecordForSummary[], month: string, now: Date): AttendanceSummary {
+function summarise(e: EmployeeForSummary, records: RecordForSummary[], weeks: WorkedWeek[], month: string, now: Date): AttendanceSummary {
   const s = { present: 0, halfDay: 0, holiday: 0, leavePaid: 0, leaveUnpaid: 0, leavePending: 0, absent: 0 };
   for (const r of records) {
     if (r.status === "PRESENT") s.present++;
@@ -177,6 +328,8 @@ function summarise(e: EmployeeForSummary, records: RecordForSummary[], month: st
   const cutHalves = 2 * (s.absent + s.leaveUnpaid + s.leavePending) + s.halfDay;
   const salary = e.monthlySalary ? toPaise(e.monthlySalary.toString()) : null;
   const deduction = salary === null ? 0 : Math.min(salary, Math.round((salary * cutHalves) / (2 * monthDays)));
+  const extraPayWeeks = weeks.filter((w) => w.choice === "PAY").length;
+  const extraPay = salary === null ? 0 : Math.round((salary * extraPayWeeks) / monthDays);
   return {
     employeeId: e.id,
     name: e.name,
@@ -189,6 +342,9 @@ function summarise(e: EmployeeForSummary, records: RecordForSummary[], month: st
     cutDays: cutHalves / 2,
     perDay: salary === null ? null : fromPaise(Math.round(salary / monthDays)),
     deduction: fromPaise(deduction),
+    workedWeeks: weeks,
+    extraPayWeeks,
+    extraPay: fromPaise(extraPay),
   };
 }
 
@@ -210,10 +366,12 @@ export async function attendanceSummaries(month: string, actor: SessionUser, now
     orderBy: { name: "asc" },
     select: summaryEmployeeSelect,
   });
+  const weeks = await workedWeeksInMonth(employees, month, now);
   return employees.map((e) =>
     summarise(
       forViewer(e, actor),
       records.filter((r) => r.employeeId === e.id),
+      weeks.get(e.id) ?? [],
       month,
       now,
     ),
@@ -234,20 +392,28 @@ export async function employeeAttendanceMonth(
     prisma.attendance.findMany({ where: { employeeId, date: { gte: range.from, lte: range.to } }, orderBy: { date: "desc" }, include: { markedBy: { select: { name: true } } } }),
   ]);
   if (!employee) return null;
+  const weeks = await workedWeeksInMonth([employee], month, now);
   return {
-    summary: summarise(forViewer(employee, actor), records, month, now),
+    summary: summarise(forViewer(employee, actor), records, weeks.get(employee.id) ?? [], month, now),
     records: records.map((r) => ({ id: r.id, date: toDateParam(r.date), status: r.status, leavePaid: r.leavePaid, markedByName: r.markedBy.name })),
   };
 }
 
-/** Owner: the month's pay cut for one employee (pre-fills the salary payment). */
-export async function absenceCutForMonth(employeeId: string, month: string, actor: SessionUser): Promise<{ cutDays: number; deduction: string }> {
+export type MonthPayChanges = { cutDays: number; deduction: string; extraPayWeeks: number; extraPay: string };
+
+/** Owner: the month's pay cut and extra pay for one employee (pre-fills the salary payment). */
+export async function absenceCutForMonth(employeeId: string, month: string, actor: SessionUser): Promise<MonthPayChanges> {
   assertOwner(actor);
   const data = await employeeAttendanceMonth(employeeId, month, actor);
-  return { cutDays: data?.summary.cutDays ?? 0, deduction: data?.summary.deduction ?? "0.00" };
+  return {
+    cutDays: data?.summary.cutDays ?? 0,
+    deduction: data?.summary.deduction ?? "0.00",
+    extraPayWeeks: data?.summary.extraPayWeeks ?? 0,
+    extraPay: data?.summary.extraPay ?? "0.00",
+  };
 }
 
-export type StaffPayRow = { employeeId: string; name: string; days: number; cutDays: number; amount: string };
+export type StaffPayRow = { employeeId: string; name: string; days: number; cutDays: number; holidayWeeksPaid: number; amount: string };
 export type StaffPay = { total: string; staff: StaffPayRow[] };
 
 /**
@@ -268,6 +434,9 @@ export async function staffPayForRange(range: { from: Date; to: Date }, now = ne
     }),
     prisma.attendance.findMany({ where: { date: { gte: from, lte: to } }, select: { employeeId: true, date: true, status: true, leavePaid: true } }),
   ]);
+  // Weeks worked without a Holiday that the owner chose to pay count on their Sunday.
+  const span = mondaysEndingBetween(from, to);
+  const weeks = await workedWeeks(employees, span.first, span.last, now);
   const marked = new Map(records.map((r) => [`${r.employeeId}|${toDateParam(r.date)}`, r]));
   let total = 0;
   const staff: StaffPayRow[] = [];
@@ -290,8 +459,10 @@ export async function staffPayForRange(range: { from: Date; to: Date }, now = ne
     if (days === 0) continue;
     let paise = 0;
     for (const [month, halves] of paidHalves) paise += Math.round((salary * halves) / (2 * daysInMonth(month)));
+    const paidWeeks = (weeks.get(e.id) ?? []).filter((w) => w.choice === "PAY");
+    for (const w of paidWeeks) paise += Math.round(salary / daysInMonth(w.weekEnd.slice(0, 7)));
     total += paise;
-    staff.push({ employeeId: e.id, name: e.name, days, cutDays: cutHalves / 2, amount: fromPaise(paise) });
+    staff.push({ employeeId: e.id, name: e.name, days, cutDays: cutHalves / 2, holidayWeeksPaid: paidWeeks.length, amount: fromPaise(paise) });
   }
   return { total: fromPaise(total), staff };
 }
@@ -322,27 +493,50 @@ export async function markAttendance(input: AttendanceMarkData, actor: SessionUs
     if (!employee || !employee.isActive) throw new AppError("Employee not found.", "NOT_FOUND");
     if (employee.joinedAt && startOfDay(employee.joinedAt) > day) throw new AppError(`${employee.name} had not joined yet on ${formatDate(day)}.`);
 
+    const existing = await tx.attendance.findUnique({ where: { employeeId_date: { employeeId: input.employeeId, date: day } } });
+    const ws = weekStart(day);
+
+    // A second Holiday in a week uses up a saved Holiday from an earlier week.
+    let savedHolidayId: string | null = null;
     if (input.status === "HOLIDAY") {
-      const ws = weekStart(day);
       const other = await tx.attendance.findFirst({
         where: { employeeId: input.employeeId, status: "HOLIDAY", date: { gte: ws, lt: addDaysInZone(ws, 7) }, NOT: { date: day } },
       });
-      if (other) throw new AppError(`${employee.name} already has a holiday this week (${formatDate(other.date)}). Mark Leave or Absent instead.`);
+      if (other) {
+        if (existing?.status === "HOLIDAY" && existing.savedHolidayId) savedHolidayId = existing.savedHolidayId;
+        else {
+          const saved = (await savedHolidaysAvailable(tx, [input.employeeId], day)).get(input.employeeId)?.[0];
+          if (!saved) throw new AppError(`${employee.name} already has a holiday this week (${formatDate(other.date)}) and no saved Holiday to use. Mark Leave or Absent instead.`);
+          savedHolidayId = saved.id;
+        }
+      }
     }
 
-    const existing = await tx.attendance.findUnique({ where: { employeeId_date: { employeeId: input.employeeId, date: day } } });
+    // A day off in a week the owner already decided on means it is no longer a full week worked.
+    let undecided = "";
+    if (!WORKED.has(input.status)) {
+      const decision = await tx.holidayWeek.findUnique({ where: { employeeId_weekStart: { employeeId: input.employeeId, weekStart: ws } }, include: { usedBy: { select: { date: true } } } });
+      if (decision?.usedBy) {
+        throw new AppError(`${employee.name} worked the whole week of ${formatDate(ws)} and already took that saved Holiday on ${formatDate(decision.usedBy.date)}. Change that day first.`);
+      }
+      if (decision) {
+        await tx.holidayWeek.delete({ where: { id: decision.id } });
+        undecided = `; the week of ${formatDate(ws)} is no longer a full week worked (was ${decision.choice === "PAY" ? "paid extra" : "saved as a Holiday"})`;
+      }
+    }
+
     // Changing to or from Leave resets the owner's paid/unpaid decision.
     const leavePaid = input.status === "LEAVE" && existing?.status === "LEAVE" ? existing.leavePaid : null;
     await tx.attendance.upsert({
       where: { employeeId_date: { employeeId: input.employeeId, date: day } },
-      create: { employeeId: input.employeeId, date: day, status: input.status, leavePaid, markedById: actor.id },
-      update: { status: input.status, leavePaid, markedById: actor.id },
+      create: { employeeId: input.employeeId, date: day, status: input.status, leavePaid, savedHolidayId, markedById: actor.id },
+      update: { status: input.status, leavePaid, savedHolidayId, markedById: actor.id },
     });
     await recordAudit(tx, {
       action: "ATTENDANCE_MARKED",
       entityType: "Employee",
       entityId: input.employeeId,
-      summary: `${employee.name}: ${STATUS_TEXT[input.status]} on ${formatDate(day)}${existing && existing.status !== input.status ? ` (was ${STATUS_TEXT[existing.status]})` : ""}`,
+      summary: `${employee.name}: ${STATUS_TEXT[input.status]}${savedHolidayId ? " (saved Holiday)" : ""} on ${formatDate(day)}${existing && existing.status !== input.status ? ` (was ${STATUS_TEXT[existing.status]})` : ""}${undecided}`,
       actorId: actor.id,
     });
   });
@@ -366,6 +560,34 @@ export async function markAllPresent(date: Date, actor: SessionUser, now = new D
       actorId: actor.id,
     });
     return count;
+  });
+}
+
+/** Owner: for a week worked without a Holiday, pay one extra day or save the Holiday for later. */
+export async function decideHolidayWeek(employeeId: string, weekStartDay: Date, choice: HolidayWeekChoice, actor: SessionUser, now = new Date()): Promise<void> {
+  assertOwner(actor);
+  const monday = startOfDay(weekStartDay);
+  if (toDateParam(weekStart(monday)) !== toDateParam(monday)) throw new AppError("Pick the Monday the week starts on.");
+  const employee = await prisma.employee.findUnique({ where: { id: employeeId }, select: { id: true, name: true, joinedAt: true, leftAt: true } });
+  if (!employee) throw new AppError("Employee not found.", "NOT_FOUND");
+  const week = (await workedWeeks([employee], monday, monday, now)).get(employee.id)?.[0];
+  if (!week) throw new AppError(`${employee.name} did not work every day of the week of ${formatDate(monday)} (or the week is not over yet).`);
+  if (week.choice === choice) return;
+  if (week.usedOn) throw new AppError(`${employee.name} already took this saved Holiday on ${formatDate(week.usedOn)}. Change that day first.`);
+
+  await prisma.$transaction(async (tx) => {
+    await tx.holidayWeek.upsert({
+      where: { employeeId_weekStart: { employeeId, weekStart: monday } },
+      create: { employeeId, weekStart: monday, choice, decidedById: actor.id },
+      update: { choice, decidedById: actor.id },
+    });
+    await recordAudit(tx, {
+      action: "HOLIDAY_WEEK_DECIDED",
+      entityType: "Employee",
+      entityId: employeeId,
+      summary: `${employee.name}: worked ${formatDate(monday)} – ${formatDate(addDaysInZone(monday, 6))} without a Holiday: ${choice === "PAY" ? "one extra day's pay" : "Holiday saved for later"}`,
+      actorId: actor.id,
+    });
   });
 }
 

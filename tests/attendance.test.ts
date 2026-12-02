@@ -160,13 +160,13 @@ describe("pay cut: salary ÷ days in the month", () => {
       perDay: "500.00", // 15,500 ÷ 31
       deduction: "2500.00",
     });
-    expect(await absenceCutForMonth(sunita, "2025-10", owner)).toEqual({ cutDays: 5, deduction: "2500.00" });
+    expect(await absenceCutForMonth(sunita, "2025-10", owner)).toMatchObject({ cutDays: 5, deduction: "2500.00", extraPay: "0.00" });
   });
 
   it("February (28 days): one absent day on 14,000 is 500", async () => {
     const e = (await createEmployee(employeeSchema.parse({ name: "Feb", monthlySalary: "14000", joinedAt: "2025-01-01" }), owner)).id;
     await fillMonth(e, 2026, 2, [["ABSENT", null]]);
-    expect(await absenceCutForMonth(e, "2026-02", owner)).toEqual({ cutDays: 1, deduction: "500.00" });
+    expect(await absenceCutForMonth(e, "2026-02", owner)).toEqual({ cutDays: 1, deduction: "500.00", extraPayWeeks: 0, extraPay: "0.00" });
   });
 
   it("deciding a pending leave as paid removes its cut; the pending list empties; changing the day resets the decision", async () => {

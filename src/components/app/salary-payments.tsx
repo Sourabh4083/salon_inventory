@@ -50,8 +50,8 @@ export function SalaryPayments({
   month: string;
   /** Advances taken in that month. */
   advances: string;
-  /** That month's attendance pay cut. */
-  absence: { cutDays: number; deduction: string };
+  /** That month's attendance pay cut, and extra pay for weeks worked without a Holiday. */
+  absence: { cutDays: number; deduction: string; extraPayWeeks: number; extraPay: string };
   currencySymbol: string;
 }) {
   const id = useId();
@@ -73,12 +73,15 @@ export function SalaryPayments({
     });
   };
 
-  const toPay = employee.monthlySalary ? fromPaise(toPaise(employee.monthlySalary) - toPaise(absence.deduction) - toPaise(advances)) : null;
+  const toPay = employee.monthlySalary ? fromPaise(toPaise(employee.monthlySalary) - toPaise(absence.deduction) - toPaise(advances) + toPaise(absence.extraPay)) : null;
   const inMonth = month === toMonthParam() ? "this month" : `in ${formatMonth(month)}`;
   const tiles = [
     { label: "Monthly salary", value: formatMoney(employee.monthlySalary, currencySymbol) },
     { label: `Cut for ${absence.cutDays} day${absence.cutDays === 1 ? "" : "s"} off ${inMonth}`, value: `− ${formatMoney(absence.deduction, currencySymbol)}` },
     { label: `Advances ${inMonth}`, value: `− ${formatMoney(advances, currencySymbol)}` },
+    ...(absence.extraPayWeeks > 0
+      ? [{ label: `Extra for ${absence.extraPayWeeks} week${absence.extraPayWeeks === 1 ? "" : "s"} worked without a Holiday`, value: `+ ${formatMoney(absence.extraPay, currencySymbol)}` }]
+      : []),
     { label: month === toMonthParam() ? "To pay this month" : `To pay for ${formatMonth(month)}`, value: formatMoney(toPay, currencySymbol) },
     { label: `Paid in ${zonedParts(new Date()).year}`, value: formatMoney(paidThisYear, currencySymbol) },
     { label: "Last paid", value: lastPaidOn ? formatDate(lastPaidOn) : "—" },
@@ -117,6 +120,7 @@ export function SalaryPayments({
                   Paid {formatDate(p.paidOn)} · by {p.createdByName}
                   {p.absenceDeducted && toPaise(p.absenceDeducted) > 0 ? ` · ${formatMoney(p.absenceDeducted, currencySymbol)} cut for days off` : ""}
                   {p.advanceDeducted && toPaise(p.advanceDeducted) > 0 ? ` · ${formatMoney(p.advanceDeducted, currencySymbol)} advances deducted` : ""}
+                  {p.holidayExtraPaid && toPaise(p.holidayExtraPaid) > 0 ? ` · + ${formatMoney(p.holidayExtraPaid, currencySymbol)} for Holidays worked` : ""}
                   {p.note ? ` · “${p.note}”` : ""}
                 </p>
               </div>
@@ -167,7 +171,7 @@ function PaymentForm({ employee, month, currencySymbol, close }: { employee: Emp
   const [paidOn, setPaidOn] = useState(toDateParam(new Date()));
   const [periodMonth, setPeriodMonth] = useState(month);
   // Advances and the attendance pay cut for the chosen month; subtracted from the salary to suggest the amount.
-  const [cuts, setCuts] = useState<{ month: string; advances: string; absence: string; absentDays: number } | null>(null);
+  const [cuts, setCuts] = useState<{ month: string; advances: string; absence: string; absentDays: number; extra: string; extraWeeks: number } | null>(null);
   const [method, setMethod] = useState<"CASH" | "UPI" | "CARD">("CASH");
   const [note, setNote] = useState("");
   const [fieldErr, setFieldErr] = useState<Record<string, string>>({});
@@ -179,8 +183,9 @@ function PaymentForm({ employee, month, currencySymbol, close }: { employee: Emp
     let stale = false;
     void Promise.all([advanceTotalAction(employee.id, periodMonth), absenceCutAction(employee.id, periodMonth)]).then(([adv, abs]) => {
       if (stale || !adv.ok || !abs.ok) return;
-      setCuts({ month: periodMonth, advances: adv.data, absence: abs.data.deduction, absentDays: abs.data.cutDays });
-      if (employee.monthlySalary) setAmount(trimMoney(fromPaise(Math.max(0, toPaise(employee.monthlySalary) - toPaise(adv.data) - toPaise(abs.data.deduction)))));
+      setCuts({ month: periodMonth, advances: adv.data, absence: abs.data.deduction, absentDays: abs.data.cutDays, extra: abs.data.extraPay, extraWeeks: abs.data.extraPayWeeks });
+      if (employee.monthlySalary)
+        setAmount(trimMoney(fromPaise(Math.max(0, toPaise(employee.monthlySalary) - toPaise(adv.data) - toPaise(abs.data.deduction) + toPaise(abs.data.extraPay)))));
     });
     return () => {
       stale = true;
@@ -190,13 +195,14 @@ function PaymentForm({ employee, month, currencySymbol, close }: { employee: Emp
   const current = cuts && cuts.month === periodMonth ? cuts : null;
   const deducted = current && toPaise(current.advances) > 0 ? current.advances : null;
   const absence = current && toPaise(current.absence) > 0 ? current.absence : null;
+  const extra = current && toPaise(current.extra) > 0 ? current.extra : null;
 
   const submit = (e: React.FormEvent) => {
     e.preventDefault();
     setFieldErr({});
     setError(null);
     start(async () => {
-      const res = await addSalaryPaymentAction({ employeeId: employee.id, amount, paidOn, periodMonth, paymentMethod: method, note, advanceDeducted: deducted ?? undefined, absenceDeducted: absence ?? undefined });
+      const res = await addSalaryPaymentAction({ employeeId: employee.id, amount, paidOn, periodMonth, paymentMethod: method, note, advanceDeducted: deducted ?? undefined, absenceDeducted: absence ?? undefined, holidayExtraPaid: extra ?? undefined });
       if (!res.ok) {
         setFieldErr(res.fieldErrors ?? {});
         setError(res.fieldErrors ? null : res.error);
@@ -226,12 +232,13 @@ function PaymentForm({ employee, month, currencySymbol, close }: { employee: Emp
             <option value="CARD">Card / bank</option>
           </NativeSelect>
         </Field>
-        {deducted || absence ? (
+        {deducted || absence || extra ? (
           <p className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900 sm:col-span-2 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200">
             Salary {formatMoney(employee.monthlySalary, currencySymbol)}
             {absence ? ` − ${formatMoney(absence, currencySymbol)} for ${current!.absentDays} day${current!.absentDays === 1 ? "" : "s"} off` : ""}
-            {deducted ? ` − advances ${formatMoney(deducted, currencySymbol)}` : ""} in {formatMonth(periodMonth)} ={" "}
-            {formatMoney(fromPaise(toPaise(employee.monthlySalary) - toPaise(absence) - toPaise(deducted)), currencySymbol)}
+            {deducted ? ` − advances ${formatMoney(deducted, currencySymbol)}` : ""}
+            {extra ? ` + ${formatMoney(extra, currencySymbol)} for ${current!.extraWeeks} week${current!.extraWeeks === 1 ? "" : "s"} worked without a Holiday` : ""} in {formatMonth(periodMonth)} ={" "}
+            {formatMoney(fromPaise(toPaise(employee.monthlySalary) - toPaise(absence) - toPaise(deducted) + toPaise(extra)), currencySymbol)}
           </p>
         ) : null}
         <Field label="Note (optional)" htmlFor={`${id}-note`} error={fieldErr.note} className="sm:col-span-2">

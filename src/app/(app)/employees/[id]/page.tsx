@@ -6,7 +6,7 @@ import { requirePermissionPage } from "@/lib/auth/guards";
 import { getSettings } from "@/lib/services/settings";
 import { getEmployee, getEmployeeBasic } from "@/lib/services/employees";
 import { listAdvances } from "@/lib/services/advances";
-import { employeeAttendanceMonth } from "@/lib/services/attendance";
+import { employeeAttendanceMonth, savedHolidaysFor } from "@/lib/services/attendance";
 import { EmployeeAttendance } from "@/components/app/attendance";
 import { can } from "@/lib/permissions";
 import { isMonthParam, toMonthParam } from "@/lib/dates";
@@ -30,7 +30,13 @@ export default async function EmployeeDetailPage({ params, searchParams }: { par
   const month = isMonthParam(query.month) && query.month <= toMonthParam() ? query.month : toMonthParam();
   if (!can(user.role, "employee.manage")) return <ManagerEmployeeView id={id} month={month} />;
 
-  const [settings, detail, advances, attendance] = await Promise.all([getSettings(), getEmployee(id, user), listAdvances(id, user, month), employeeAttendanceMonth(id, month, user)]);
+  const [settings, detail, advances, attendance, saved] = await Promise.all([
+    getSettings(),
+    getEmployee(id, user),
+    listAdvances(id, user, month),
+    employeeAttendanceMonth(id, month, user),
+    savedHolidaysFor(id, user),
+  ]);
   if (!detail || !attendance) notFound();
   const { employee, documents, payments, paidThisYear, lastPaidOn } = detail;
   const sym = settings.currencySymbol;
@@ -96,7 +102,7 @@ export default async function EmployeeDetailPage({ params, searchParams }: { par
 
       <div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
         <SalaryPayments employee={employee} payments={payments} paidThisYear={paidThisYear} lastPaidOn={lastPaidOn} month={month} advances={advances.total} absence={attendance.summary} currencySymbol={sym} />
-        <EmployeeAttendance summary={attendance.summary} records={attendance.records} month={month} maxMonth={toMonthParam()} isOwner currencySymbol={sym} />
+        <EmployeeAttendance summary={attendance.summary} records={attendance.records} month={month} maxMonth={toMonthParam()} isOwner saved={saved} currencySymbol={sym} />
         <EmployeeAdvances employeeId={employee.id} employeeName={employee.name} advances={advances.items} total={advances.total} month={month} isOwner canAdd currencySymbol={sym} />
         <EmployeeDocuments employeeId={employee.id} documents={documents} />
       </div>
@@ -110,7 +116,7 @@ export default async function EmployeeDetailPage({ params, searchParams }: { par
  */
 async function ManagerEmployeeView({ id, month }: { id: string; month: string }) {
   const user = await requirePermissionPage("employee.view");
-  const [settings, employee, attendance] = await Promise.all([getSettings(), getEmployeeBasic(id, user), employeeAttendanceMonth(id, month, user)]);
+  const [settings, employee, attendance, saved] = await Promise.all([getSettings(), getEmployeeBasic(id, user), employeeAttendanceMonth(id, month, user), savedHolidaysFor(id, user)]);
   if (!employee || !attendance) notFound();
   const sym = settings.currencySymbol;
 
@@ -152,7 +158,7 @@ async function ManagerEmployeeView({ id, month }: { id: string; month: string })
         </dl>
       </section>
 
-      <EmployeeAttendance summary={attendance.summary} records={attendance.records} month={month} maxMonth={toMonthParam()} isOwner={false} currencySymbol={sym} />
+      <EmployeeAttendance summary={attendance.summary} records={attendance.records} month={month} maxMonth={toMonthParam()} isOwner={false} saved={saved} currencySymbol={sym} />
 
       <EmployeeAdvances employeeId={employee.id} employeeName={employee.name} isOwner={false} canAdd={can(user.role, "advance.record")} currencySymbol={sym} />
     </div>

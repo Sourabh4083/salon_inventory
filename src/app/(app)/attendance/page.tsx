@@ -5,11 +5,11 @@ import { CalendarDays, Sheet } from "lucide-react";
 import { requirePermissionPage } from "@/lib/auth/guards";
 import { can } from "@/lib/permissions";
 import { getSettings } from "@/lib/services/settings";
-import { MANAGER_BACKDATE_DAYS, PLAN_AHEAD_DAYS, attendanceSummaries, getDayAttendance, pendingLeaves } from "@/lib/services/attendance";
+import { MANAGER_BACKDATE_DAYS, PLAN_AHEAD_DAYS, attendanceSummaries, getDayAttendance, pendingHolidayWeeks, pendingLeaves } from "@/lib/services/attendance";
 import { formatMonth, isMonthParam, parseDateParam, startOfDay, toDateParam, toMonthParam } from "@/lib/dates";
 import { addDaysInZone } from "@/lib/timezone";
 import { PageHeader } from "@/components/app/page-header";
-import { AttendanceDay, AttendanceMonthTable, MonthPicker, PendingLeaves } from "@/components/app/attendance";
+import { AttendanceDay, AttendanceMonthTable, MonthPicker, PendingHolidayWeeks, PendingLeaves } from "@/components/app/attendance";
 import { cn } from "@/lib/utils";
 
 export const metadata: Metadata = { title: "Attendance" };
@@ -29,7 +29,7 @@ export default async function AttendancePage({ searchParams }: { searchParams: P
 
   const header = (
     <>
-      <PageHeader title="Attendance" description="Mark who came each day. Absent days and unpaid leave are cut from the salary (salary ÷ days in the month per day, half a day for a half day). One holiday a week is not cut." />
+      <PageHeader title="Attendance" description="Mark who came each day. Absent days and unpaid leave are cut from the salary (salary ÷ days in the month per day, half a day for a half day). One holiday a week is not cut. A week worked without a Holiday is paid one extra day or saved as a Holiday for later, as the owner chooses." />
       <nav aria-label="Attendance views" className="inline-flex rounded-xl bg-muted p-1">
         <Link href="/attendance" className={tabClass(!monthView)} aria-current={!monthView ? "page" : undefined}>
           <CalendarDays className="size-4" /> Mark day
@@ -54,7 +54,7 @@ export default async function AttendancePage({ searchParams }: { searchParams: P
           </Suspense>
         </div>
         <AttendanceMonthTable summaries={summaries} month={month} isOwner={isOwner} currencySymbol={settings.currencySymbol} />
-        <p className="text-xs text-muted-foreground">Open an employee to see each day and, for the owner, to decide whether a leave is paid.</p>
+        <p className="text-xs text-muted-foreground">Open an employee to see each day and, for the owner, to decide whether a leave is paid and what to do with weeks worked without a Holiday.</p>
       </div>
     );
   }
@@ -62,7 +62,11 @@ export default async function AttendancePage({ searchParams }: { searchParams: P
   const maxDay = addDaysInZone(today, PLAN_AHEAD_DAYS);
   const picked = parseDateParam(params.date);
   const day = picked && picked <= maxDay ? picked : today;
-  const [rows, leaves] = await Promise.all([getDayAttendance(day, user), isOwner ? pendingLeaves(user) : Promise.resolve([])]);
+  const [rows, leaves, fullWeeks] = await Promise.all([
+    getDayAttendance(day, user),
+    isOwner ? pendingLeaves(user) : Promise.resolve([]),
+    isOwner ? pendingHolidayWeeks(user) : Promise.resolve([]),
+  ]);
   const canEdit = isOwner || day >= addDaysInZone(today, -MANAGER_BACKDATE_DAYS);
   const next = addDaysInZone(day, 1);
 
@@ -70,6 +74,7 @@ export default async function AttendancePage({ searchParams }: { searchParams: P
     <div className="space-y-5">
       {header}
       <PendingLeaves leaves={leaves} />
+      <PendingHolidayWeeks weeks={fullWeeks} />
       <AttendanceDay
         day={toDateParam(day)}
         today={toDateParam(today)}

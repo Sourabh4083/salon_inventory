@@ -4,7 +4,7 @@ import { revalidatePath } from "next/cache";
 import { requirePermission } from "@/lib/auth/guards";
 import { toActionError, type ActionResult } from "@/lib/errors";
 import { attendanceMarkSchema, type AttendanceMarkInput } from "@/lib/validation/schemas";
-import { absenceCutForMonth, decideLeave, markAllPresent, markAttendance } from "@/lib/services/attendance";
+import { absenceCutForMonth, decideHolidayWeek, decideLeave, markAllPresent, markAttendance, type MonthPayChanges } from "@/lib/services/attendance";
 import { isMonthParam, parseDateParam } from "@/lib/dates";
 
 function revalidateAttendance() {
@@ -49,8 +49,22 @@ export async function decideLeaveAction(attendanceId: string, paid: boolean): Pr
   }
 }
 
-/** Owner: the month's attendance pay cut, to pre-fill the salary payment. */
-export async function absenceCutAction(employeeId: string, month: string): Promise<ActionResult<{ cutDays: number; deduction: string }>> {
+/** Owner: pay one extra day or save the Holiday, for a week worked without a Holiday. */
+export async function decideHolidayWeekAction(employeeId: string, weekStart: string, choice: "PAY" | "SAVE"): Promise<ActionResult> {
+  try {
+    const user = await requirePermission("employee.manage");
+    const day = parseDateParam(weekStart);
+    if (!day || (choice !== "PAY" && choice !== "SAVE")) return { ok: false, error: "Pick the week and what to do." };
+    await decideHolidayWeek(employeeId, day, choice, user);
+    revalidateAttendance();
+    return { ok: true, data: undefined };
+  } catch (err) {
+    return toActionError(err);
+  }
+}
+
+/** Owner: the month's attendance pay cut and extra pay, to pre-fill the salary payment. */
+export async function absenceCutAction(employeeId: string, month: string): Promise<ActionResult<MonthPayChanges>> {
   try {
     const user = await requirePermission("employee.manage");
     if (!isMonthParam(month)) return { ok: false, error: "Choose a month." };

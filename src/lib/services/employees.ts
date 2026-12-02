@@ -59,6 +59,7 @@ export type SalaryPaymentDTO = {
   note: string | null;
   advanceDeducted: string | null;
   absenceDeducted: string | null;
+  holidayExtraPaid: string | null;
   createdAt: string;
   createdByName: string;
 };
@@ -88,6 +89,8 @@ export type EmployeeListItem = EmployeeDTO & {
   /** This month's attendance pay cut so far (absent days, unpaid leave, half days). */
   cutDaysThisMonth: number;
   absenceCutThisMonth: string;
+  /** Extra pay this month for weeks worked without a Holiday. */
+  holidayExtraThisMonth: string;
 };
 
 const employeeInclude = { _count: { select: { documents: true } } } satisfies Prisma.EmployeeInclude;
@@ -152,6 +155,7 @@ function toPaymentDTO(p: Prisma.SalaryPaymentGetPayload<{ include: typeof paymen
     note: p.note,
     advanceDeducted: p.advanceDeducted ? p.advanceDeducted.toString() : null,
     absenceDeducted: p.absenceDeducted ? p.absenceDeducted.toString() : null,
+    holidayExtraPaid: p.holidayExtraPaid ? p.holidayExtraPaid.toString() : null,
     createdAt: p.createdAt.toISOString(),
     createdByName: p.createdBy.name,
   };
@@ -211,6 +215,7 @@ export async function listEmployees(
       advancesThisMonth: advances.get(r.id) ?? "0.00",
       cutDaysThisMonth: cuts.get(r.id)?.cutDays ?? 0,
       absenceCutThisMonth: cuts.get(r.id)?.deduction ?? "0.00",
+      holidayExtraThisMonth: cuts.get(r.id)?.extraPay ?? "0.00",
     })),
     total,
     page,
@@ -448,6 +453,7 @@ export async function addSalaryPayment(input: SalaryPaymentInput, actor: Session
         note: input.note,
         advanceDeducted: input.advanceDeducted,
         absenceDeducted: input.absenceDeducted,
+        holidayExtraPaid: input.holidayExtraPaid,
         createdById: actor.id,
       },
       include: paymentInclude,
@@ -456,8 +462,8 @@ export async function addSalaryPayment(input: SalaryPaymentInput, actor: Session
       action: "SALARY_PAYMENT_RECORDED",
       entityType: "Employee",
       entityId: input.employeeId,
-      summary: `Paid salary ${input.amount} to "${employee.name}"${input.periodMonth ? ` for ${input.periodMonth}` : ""}${input.advanceDeducted ? ` after deducting advances ${input.advanceDeducted}` : ""}${input.absenceDeducted ? ` and ${input.absenceDeducted} for absent days` : ""} (${input.paymentMethod})`,
-      metadata: { paymentId: payment.id, amount: input.amount, periodMonth: input.periodMonth, advanceDeducted: input.advanceDeducted, absenceDeducted: input.absenceDeducted },
+      summary: `Paid salary ${input.amount} to "${employee.name}"${input.periodMonth ? ` for ${input.periodMonth}` : ""}${input.advanceDeducted ? ` after deducting advances ${input.advanceDeducted}` : ""}${input.absenceDeducted ? ` and ${input.absenceDeducted} for absent days` : ""}${input.holidayExtraPaid ? `, plus ${input.holidayExtraPaid} for weeks worked without a Holiday` : ""} (${input.paymentMethod})`,
+      metadata: { paymentId: payment.id, amount: input.amount, periodMonth: input.periodMonth, advanceDeducted: input.advanceDeducted, absenceDeducted: input.absenceDeducted, holidayExtraPaid: input.holidayExtraPaid },
       actorId: actor.id,
     });
     return payment;

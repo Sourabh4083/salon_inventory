@@ -5,8 +5,8 @@ import { useOptimistic, useTransition } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { toast } from "sonner";
 import { CheckCheck, ChevronLeft, ChevronRight, LoaderCircle } from "lucide-react";
-import { decideLeaveAction, markAllPresentAction, markAttendanceAction } from "@/app/actions/attendance";
-import type { AttendanceDayRow, AttendanceRecordDTO, AttendanceSummary, PendingLeaveDTO } from "@/lib/services/attendance";
+import { decideHolidayWeekAction, decideLeaveAction, markAllPresentAction, markAttendanceAction } from "@/app/actions/attendance";
+import type { AttendanceDayRow, AttendanceRecordDTO, AttendanceSummary, PendingHolidayWeekDTO, PendingLeaveDTO, SavedHolidayDTO, WorkedWeek } from "@/lib/services/attendance";
 import type { AttendanceStatus } from "@/generated/prisma/enums";
 import { formatMonth } from "@/lib/dates";
 import { formatDate, formatMoney } from "@/lib/format";
@@ -109,6 +109,60 @@ export function PendingLeaves({ leaves }: { leaves: PendingLeaveDTO[] }) {
             <span className="text-xs text-muted-foreground">added by {l.markedByName}</span>
             <span className="ml-auto">
               <LeaveDecision attendanceId={l.id} leavePaid={null} />
+            </span>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+/* ---------- Weeks worked without a Holiday (owner) ---------- */
+
+/** "2 Nov – 8 Nov 2026" */
+export function weekRange(start: string, end: string) {
+  return `${formatDate(start).replace(/ \d{4}$/, "")} – ${formatDate(end)}`;
+}
+
+export function HolidayWeekDecision({ employeeId, week }: { employeeId: string; week: Pick<WorkedWeek, "weekStart" | "choice" | "usedOn"> }) {
+  const [pending, start] = useTransition();
+  const decide = (choice: "PAY" | "SAVE") =>
+    start(async () => {
+      const res = await decideHolidayWeekAction(employeeId, week.weekStart, choice);
+      if (!res.ok) toast.error(res.error);
+      else toast.success(choice === "PAY" ? "One extra day's pay added to that month's salary" : "Holiday saved: it can be taken in a later week");
+    });
+  const btn = (active: boolean) => cn("h-9 rounded-lg border px-3 text-xs font-semibold transition-colors disabled:opacity-60", active ? "border-emerald-600 bg-emerald-600 text-white" : "bg-background hover:bg-muted");
+  return (
+    <span className="inline-flex items-center gap-1.5">
+      {pending ? <LoaderCircle className="size-4 animate-spin text-muted-foreground" /> : null}
+      <button type="button" className={btn(week.choice === "PAY")} disabled={pending || week.usedOn !== null} onClick={() => decide("PAY")} aria-pressed={week.choice === "PAY"}>
+        Pay extra
+      </button>
+      <button type="button" className={btn(week.choice === "SAVE")} disabled={pending} onClick={() => decide("SAVE")} aria-pressed={week.choice === "SAVE"}>
+        Save Holiday
+      </button>
+    </span>
+  );
+}
+
+/** Owner: weeks worked without a Holiday that nobody decided on yet. */
+export function PendingHolidayWeeks({ weeks }: { weeks: PendingHolidayWeekDTO[] }) {
+  if (!weeks.length) return null;
+  return (
+    <section className="space-y-2 rounded-2xl border border-emerald-300 bg-emerald-50 p-4 dark:border-emerald-500/30 dark:bg-emerald-500/10">
+      <h2 className="text-sm font-semibold text-emerald-900 dark:text-emerald-200">
+        {weeks.length} week{weeks.length === 1 ? "" : "s"} worked without a Holiday: pay one extra day, or save the Holiday for later?
+      </h2>
+      <ul className="divide-y divide-emerald-200 dark:divide-emerald-500/20">
+        {weeks.map((w) => (
+          <li key={`${w.employeeId}-${w.weekStart}`} className="flex flex-wrap items-center gap-x-3 gap-y-1.5 py-2 text-sm">
+            <Link href={`/employees/${w.employeeId}?month=${w.weekEnd.slice(0, 7)}`} className="font-medium hover:underline">
+              {w.name}
+            </Link>
+            <span className="tabular-nums">{weekRange(w.weekStart, w.weekEnd)}</span>
+            <span className="ml-auto">
+              <HolidayWeekDecision employeeId={w.employeeId} week={{ weekStart: w.weekStart, choice: null, usedOn: null }} />
             </span>
           </li>
         ))}
@@ -226,7 +280,9 @@ function AttendanceRow({ row, day, canEdit, future, isOwner }: { row: Attendance
   };
 
   const holidayTaken = row.holidayOn !== null && status !== "HOLIDAY";
-  const disabled = (s: AttendanceStatus) => !canEdit || (future && !PLANNABLE.has(s)) || (s === "HOLIDAY" && holidayTaken);
+  // A second Holiday in the week is allowed only by using a saved one.
+  const holidayBlocked = holidayTaken && row.savedHolidays === 0;
+  const disabled = (s: AttendanceStatus) => !canEdit || (future && !PLANNABLE.has(s)) || (s === "HOLIDAY" && holidayBlocked);
   const button = (s: AttendanceStatus, big: boolean) => (
     <button
       key={s}
@@ -235,7 +291,7 @@ function AttendanceRow({ row, day, canEdit, future, isOwner }: { row: Attendance
       aria-checked={status === s}
       disabled={disabled(s)}
       onClick={() => mark(s)}
-      title={s === "HOLIDAY" && holidayTaken ? "Only one holiday per week" : undefined}
+      title={s === "HOLIDAY" && holidayBlocked ? "Only one holiday per week, and no saved Holiday to use" : s === "HOLIDAY" && holidayTaken ? "Uses one saved Holiday" : undefined}
       className={cn(
         "rounded-lg border font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-40",
         big ? "min-h-12 px-3 text-sm sm:text-base" : "min-h-10 px-2 text-xs sm:text-sm",
@@ -259,6 +315,7 @@ function AttendanceRow({ row, day, canEdit, future, isOwner }: { row: Attendance
         <p className="text-xs text-muted-foreground">
           {row.designation ?? "Staff"}
           {holidayTaken ? ` · holiday this week: ${dayWithWeekday(row.holidayOn!)}` : ""}
+          {holidayTaken && row.savedHolidays > 0 ? ` · ${row.savedHolidays} saved Holiday${row.savedHolidays === 1 ? "" : "s"} to use` : ""}
         </p>
         {status === "LEAVE" && row.status === "LEAVE" && row.attendanceId ? (
           <div className="mt-1.5">
@@ -316,7 +373,7 @@ export function AttendanceMonthTable({ summaries, month, isOwner, currencySymbol
   const cell = "px-3 py-2.5 text-right tabular-nums";
   return (
     <div className="overflow-x-auto rounded-2xl border bg-card shadow-xs">
-      <table className="w-full min-w-[52rem] text-sm">
+      <table className="w-full min-w-[64rem] text-sm">
         <thead className="border-b bg-muted/40">
           <tr>
             <th className="px-3 py-2 text-left text-xs font-semibold text-muted-foreground">Employee</th>
@@ -328,6 +385,8 @@ export function AttendanceMonthTable({ summaries, month, isOwner, currencySymbol
             <th className={head}>Not marked</th>
             <th className={head}>Days cut</th>
             {isOwner ? <th className={head}>Pay cut</th> : null}
+            <th className={head}>Weeks without Holiday</th>
+            {isOwner ? <th className={head}>Extra pay</th> : null}
           </tr>
         </thead>
         <tbody className="divide-y">
@@ -356,6 +415,13 @@ export function AttendanceMonthTable({ summaries, month, isOwner, currencySymbol
               <td className={cn(cell, s.notMarked ? "font-medium text-orange-700 dark:text-orange-400" : "")}>{s.notMarked || "—"}</td>
               <td className={cell}>{s.cutDays || "—"}</td>
               {isOwner ? <td className={cn(cell, "font-semibold")}>{Number(s.deduction) > 0 ? `− ${formatMoney(s.deduction, currencySymbol)}` : "—"}</td> : null}
+              <td className={cell}>
+                {s.workedWeeks.length || "—"}
+                {s.workedWeeks.some((w) => !w.choice) ? (
+                  <span className="block text-xs font-medium text-emerald-700 dark:text-emerald-300">{s.workedWeeks.filter((w) => !w.choice).length} to decide</span>
+                ) : null}
+              </td>
+              {isOwner ? <td className={cn(cell, "font-semibold text-emerald-700 dark:text-emerald-300")}>{Number(s.extraPay) > 0 ? `+ ${formatMoney(s.extraPay, currencySymbol)}` : "—"}</td> : null}
             </tr>
           ))}
         </tbody>
@@ -372,6 +438,7 @@ export function EmployeeAttendance({
   month,
   maxMonth,
   isOwner,
+  saved,
   currencySymbol,
 }: {
   summary: AttendanceSummary;
@@ -379,6 +446,8 @@ export function EmployeeAttendance({
   month: string;
   maxMonth: string;
   isOwner: boolean;
+  /** Saved Holidays still to take (today, whatever the month shown). */
+  saved: SavedHolidayDTO[];
   currencySymbol: string;
 }) {
   const tiles = [
@@ -414,6 +483,7 @@ export function EmployeeAttendance({
           {summary.notMarked ? ` ${summary.notMarked} day${summary.notMarked === 1 ? " is" : "s are"} not marked (not cut).` : ""}
         </span>
       </p>
+      <WorkedWeeks summary={summary} month={month} isOwner={isOwner} saved={saved} currencySymbol={currencySymbol} />
       {offDays.length ? (
         <ul className="divide-y rounded-2xl border bg-card shadow-xs">
           {offDays.map((r) => (
@@ -435,5 +505,54 @@ export function EmployeeAttendance({
         </p>
       )}
     </section>
+  );
+}
+
+/** Weeks worked without a Holiday (Sunday in this month), and saved Holidays still to take. */
+function WorkedWeeks({ summary, month, isOwner, saved, currencySymbol }: { summary: AttendanceSummary; month: string; isOwner: boolean; saved: SavedHolidayDTO[]; currencySymbol: string }) {
+  const weeks = summary.workedWeeks;
+  if (!weeks.length && !saved.length) return null;
+  const choiceText = (w: WorkedWeek) =>
+    w.choice === "PAY"
+      ? "One extra day's pay"
+      : w.choice === "SAVE"
+        ? w.usedOn
+          ? `Holiday saved · taken on ${dayWithWeekday(w.usedOn)}`
+          : `Holiday saved · take it by ${formatDate(w.expiresOn!)}`
+        : "Owner to decide: pay extra or save the Holiday";
+  return (
+    <div className="space-y-2 rounded-2xl border border-emerald-300 bg-emerald-50/60 p-3 dark:border-emerald-500/30 dark:bg-emerald-500/10">
+      {weeks.length ? (
+        <>
+          <p className="text-sm font-medium">
+            Worked the whole week without a Holiday: {weeks.length} week{weeks.length === 1 ? "" : "s"} in {formatMonth(month)}
+            {isOwner && summary.extraPayWeeks ? ` · + ${formatMoney(summary.extraPay, currencySymbol)} extra pay` : ""}
+          </p>
+          <ul className="divide-y divide-emerald-200 dark:divide-emerald-500/20">
+            {weeks.map((w) => (
+              <li key={w.weekStart} className="flex flex-wrap items-center gap-x-3 gap-y-1.5 py-2 text-sm">
+                <span className="tabular-nums">{weekRange(w.weekStart, w.weekEnd)}</span>
+                <span className="text-xs text-muted-foreground">{choiceText(w)}</span>
+                {isOwner ? (
+                  <span className="ml-auto">
+                    <HolidayWeekDecision employeeId={summary.employeeId} week={w} />
+                  </span>
+                ) : null}
+              </li>
+            ))}
+          </ul>
+        </>
+      ) : null}
+      {saved.length ? (
+        <p className="text-sm">
+          <span className="font-medium">
+            {saved.length} saved Holiday{saved.length === 1 ? "" : "s"} to take
+          </span>
+          <span className="block text-xs text-muted-foreground">
+            Mark a second Holiday in any week to use one. {saved.map((s) => `Week of ${formatDate(s.weekStart)}: take by ${formatDate(s.expiresOn)}`).join(" · ")}
+          </span>
+        </p>
+      ) : null}
+    </div>
   );
 }

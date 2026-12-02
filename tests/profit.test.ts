@@ -45,7 +45,7 @@ describe("staff pay for a period", () => {
   it("counts one day's pay for each day, a whole month as the whole salary", async () => {
     const e = await employee();
     expect(daysInMonth(MONTH)).toBe(30);
-    expect(await staffPayForRange(juneRange(10, 10))).toEqual({ total: "500.00", staff: [{ employeeId: e.id, name: "Sunita", days: 1, cutDays: 0, amount: "500.00" }] });
+    expect(await staffPayForRange(juneRange(10, 10))).toEqual({ total: "500.00", staff: [{ employeeId: e.id, name: "Sunita", days: 1, cutDays: 0, holidayWeeksPaid: 0, amount: "500.00" }] });
     expect((await staffPayForRange(monthRange(MONTH))).total).toBe("15000.00");
   });
 
@@ -73,8 +73,8 @@ describe("staff pay for a period", () => {
 
     const pay = await staffPayForRange(monthRange(MONTH));
     expect(pay.staff).toEqual([
-      { employeeId: joined.id, name: "Joined", days: 10, cutDays: 0, amount: "5000.00" },
-      { employeeId: left.id, name: "Left", days: 5, cutDays: 0, amount: "2500.00" },
+      { employeeId: joined.id, name: "Joined", days: 10, cutDays: 0, holidayWeeksPaid: 0, amount: "5000.00" },
+      { employeeId: left.id, name: "Left", days: 5, cutDays: 0, holidayWeeksPaid: 0, amount: "2500.00" },
     ]);
     expect(pay.total).toBe("7500.00");
     expect((await staffPayForRange(juneRange(6, 20))).staff).toEqual([]);
