@@ -4,7 +4,7 @@ import { revalidatePath } from "next/cache";
 import { requirePermission } from "@/lib/auth/guards";
 import { toActionError, type ActionResult } from "@/lib/errors";
 import { addNumbersSchema, callLogSchema, enquiryEditSchema, fieldErrors, type AddNumbersInput, type CallLogInput, type EnquiryEditInput } from "@/lib/validation/schemas";
-import { addNumbers, logCall, markVisited, updateEnquiry, type AddNumbersResult, type EnquiryDTO } from "@/lib/services/enquiries";
+import { addNumbers, logCall, logWhatsappSent, markVisited, updateEnquiry, type AddNumbersResult, type EnquiryDTO } from "@/lib/services/enquiries";
 
 const INVALID = "Please fix the highlighted fields.";
 
@@ -41,6 +41,19 @@ export async function logCallAction(input: CallLogInput): Promise<ActionResult<E
     if (!parsed.success) return { ok: false, error: INVALID, fieldErrors: fieldErrors(parsed.error) };
     const enquiry = await logCall(parsed.data, user);
     revalidatePath("/calls");
+    return { ok: true, data: enquiry };
+  } catch (err) {
+    return toActionError(err);
+  }
+}
+
+/** Called as staff open WhatsApp from a reminder: notes it and moves the follow-up call. */
+export async function whatsappSentAction(id: string): Promise<ActionResult<EnquiryDTO>> {
+  try {
+    const user = await requirePermission("enquiry.manage");
+    const enquiry = await logWhatsappSent(String(id ?? ""), user);
+    revalidatePath("/calls");
+    revalidatePath("/customers", "layout");
     return { ok: true, data: enquiry };
   } catch (err) {
     return toActionError(err);

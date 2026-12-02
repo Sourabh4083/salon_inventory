@@ -2,16 +2,20 @@
 
 import { useId, useState, useTransition } from "react";
 import { toast } from "sonner";
-import { BellRing, CalendarCheck, CheckCheck, Repeat, ChevronDown, ChevronUp, LoaderCircle, MessageCircle, Pencil, Phone, PhoneCall, PhoneMissed, PhoneOff, Plus, Store } from "lucide-react";
-import { addNumbersAction, logCallAction, markVisitedAction, updateEnquiryAction } from "@/app/actions/enquiries";
+import { BellRing, CalendarCheck, CheckCheck, Repeat, ChevronDown, ChevronUp, ChevronRight, LoaderCircle, MessageCircle, Pencil, Phone, PhoneCall, PhoneMissed, PhoneOff, Plus, Send, Store, UserRound } from "lucide-react";
+import { addNumbersAction, logCallAction, markVisitedAction, updateEnquiryAction, whatsappSentAction } from "@/app/actions/enquiries";
+import { CALLS_SOURCES, SOURCE_LABEL } from "@/lib/customer-labels";
+import { fillMessage, whatsappMessageLink, type MessageTemplates } from "@/lib/customer-messages";
+import type { LeadSource } from "@/generated/prisma/enums";
 import type { EnquiryDTO } from "@/lib/services/enquiries";
 import type { CallResult, EnquiryKind, EnquiryStatus } from "@/generated/prisma/enums";
 import Link from "next/link";
 import { formatDate, formatDateTime } from "@/lib/format";
 import { toDateParam } from "@/lib/dates";
 import { addDaysInZone, startOfDayInZone } from "@/lib/timezone";
-import { telLink, whatsappLink } from "@/lib/phone";
+import { phoneKey, telLink, whatsappLink } from "@/lib/phone";
 import { RESULT_TEXT } from "@/lib/enquiry-labels";
+import { SourceChip } from "@/components/app/customers";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -117,6 +121,9 @@ function statusLine(e: EnquiryDTO): { text: string; late?: boolean } {
       return { text: `No answer${tries > 1 ? ` (${tries} tries)` : ""} · try again ${dayInText(e.nextCallOn!)}`, late: isPast(e.nextCallOn) };
     case "CALL_BACK":
       if (KIND_CHIP[e.kind] && !tries) return { text: `${KIND_CHIP[e.kind]!.due} ${dayInText(e.nextCallOn!)}`, late: isPast(e.nextCallOn) };
+      if (e.calls[0]?.result === "WHATSAPP_SENT") {
+        return { text: `WhatsApp sent ${dayInText(e.calls[0].calledAt)} · call ${dayInText(e.nextCallOn!)} if they haven't come`, late: isPast(e.nextCallOn) };
+      }
       return { text: `Asked to call back ${dayInText(e.nextCallOn!)}`, late: isPast(e.nextCallOn) };
     case "COMING":
       return isPast(e.comingOn) ? { text: `Said they would come ${dayInText(e.comingOn!)} but did not visit`, late: true } : { text: `Coming ${dayInText(e.comingOn!)}` };
@@ -125,6 +132,124 @@ function statusLine(e: EnquiryDTO): { text: string; late?: boolean } {
     case "NOT_INTERESTED":
       return { text: `Not interested${e.calls[0] ? ` · ${formatDate(e.calls[0].calledAt)}` : ""}` };
   }
+}
+
+/* ---------- WhatsApp reminders ---------- */
+
+/** What the servicing / replacement WhatsApp button needs: the owner's texts and the shop name. */
+export type ReminderTexts = { templates: Pick<MessageTemplates, "service" | "replace">; shop: string };
+
+/** The message for a servicing or replacement entry, with name, product and dates filled in. */
+export function reminderMessage(e: EnquiryDTO, texts: ReminderTexts): string {
+  const service = e.kind === "SERVICE";
+  return fillMessage(service ? texts.templates.service : texts.templates.replace, {
+    name: e.name,
+    product: e.interest,
+    boughtOn: e.boughtAt,
+    dueOn: service ? (e.serviceOn ?? e.nextCallOn) : (e.replaceOn ?? e.nextCallOn),
+    shop: texts.shop,
+  });
+}
+
+/**
+ * Opens WhatsApp with the reminder already typed (staff press Send there; free, nothing is sent by
+ * the app) and notes it on the entry, so the follow-up call moves 2 days on.
+ */
+export function SendReminderButton({ enquiry, texts, onSent, className }: { enquiry: EnquiryDTO; texts: ReminderTexts; onSent?: () => void; className?: string }) {
+  const [pending, start] = useTransition();
+  const href = whatsappMessageLink(enquiry.phone, reminderMessage(enquiry, texts));
+  const note = () =>
+    start(async () => {
+      const res = await whatsappSentAction(enquiry.id);
+      if (!res.ok) toast.error(res.error);
+      else {
+        toast.success("Noted: WhatsApp sent", { description: `${enquiry.name ?? enquiry.phone} · call again if they don't come` });
+        onSent?.();
+      }
+    });
+  return (
+    <Button size="lg" className={cn("h-11 bg-emerald-600 text-white hover:bg-emerald-700", className)} render={<a href={href} target="_blank" rel="noreferrer" onClick={note} />}>
+      {pending ? <LoaderCircle className="animate-spin" /> : <Send />} Send WhatsApp
+    </Button>
+  );
+}
+
+/**
+ * "Send today's reminders": goes through today's servicing / replacement customers one by one.
+ * wa.me opens one chat at a time, so this is the quickest free way: open, press Send, come back, Next.
+ */
+export function ReminderRound({ reminders, texts }: { reminders: EnquiryDTO[]; texts: ReminderTexts }) {
+  const [open, setOpen] = useState(false);
+  const [index, setIndex] = useState(0);
+  const [sent, setSent] = useState<Set<string>>(new Set());
+  // The page refreshes after every send and the sent person drops off `reminders`; the round keeps its own copy.
+  const [round, setRound] = useState<EnquiryDTO[]>([]);
+  if (!reminders.length && !open) return null;
+  const e = round[Math.min(index, round.length - 1)];
+  const done = index >= round.length;
+  const next = () => setIndex((i) => i + 1);
+
+  return (
+    <>
+      <Button
+        size="lg"
+        className="h-11 w-full bg-emerald-600 text-white hover:bg-emerald-700 sm:w-auto"
+        onClick={() => {
+          setRound(reminders);
+          setIndex(0);
+          setSent(new Set());
+          setOpen(true);
+        }}
+      >
+        <Send /> Send today&apos;s reminders on WhatsApp ({reminders.length})
+      </Button>
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogContent className="sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle className="font-heading text-xl">{done ? "All done" : `Reminder ${index + 1} of ${round.length}`}</DialogTitle>
+          </DialogHeader>
+          {done ? (
+            <div className="space-y-4">
+              <p className="text-sm">
+                {sent.size} of {round.length} sent. Anyone who doesn&apos;t come is back on the call list in 2 days.
+              </p>
+              <DialogFooter>
+                <Button size="lg" className="h-11" onClick={() => setOpen(false)}>
+                  Close
+                </Button>
+              </DialogFooter>
+            </div>
+          ) : (
+            <div className="space-y-4">
+              <div className="space-y-1">
+                <p className="flex flex-wrap items-center gap-2 text-base font-semibold">
+                  {e.name ?? e.phone} <KindChip kind={e.kind} />
+                </p>
+                {e.name ? <p className="text-sm text-muted-foreground tabular-nums">{e.phone}</p> : null}
+                <p className="text-sm">
+                  Bought {e.interest ?? "a product"}
+                  {e.boughtAt ? <span className="text-muted-foreground"> · {formatDate(e.boughtAt)}</span> : null}
+                </p>
+              </div>
+              <p className="rounded-xl bg-muted/60 px-3 py-2.5 text-sm whitespace-pre-line">{reminderMessage(e, texts)}</p>
+              <DialogFooter className="gap-2 sm:gap-2">
+                <Button type="button" variant="outline" size="lg" className="h-11" onClick={next}>
+                  Skip <ChevronRight />
+                </Button>
+                {sent.has(e.id) ? (
+                  <Button size="lg" className="h-11" onClick={next}>
+                    Next <ChevronRight />
+                  </Button>
+                ) : (
+                  <SendReminderButton enquiry={e} texts={texts} onSent={() => setSent((s) => new Set(s).add(e.id))} />
+                )}
+              </DialogFooter>
+            </div>
+          )}
+        </DialogContent>
+      </Dialog>
+    </>
+  );
 }
 
 function ErrorBox({ error }: { error: string | null }) {
@@ -142,6 +267,7 @@ function ErrorBox({ error }: { error: string | null }) {
 export function AddNumbersBox() {
   const id = useId();
   const [numbers, setNumbers] = useState("");
+  const [source, setSource] = useState<LeadSource>("OTHER");
   const [error, setError] = useState<string | null>(null);
   const [skipped, setSkipped] = useState<{ duplicates: string[]; invalid: string[] } | null>(null);
   const [pending, start] = useTransition();
@@ -151,7 +277,7 @@ export function AddNumbersBox() {
     setError(null);
     setSkipped(null);
     start(async () => {
-      const res = await addNumbersAction({ numbers });
+      const res = await addNumbersAction({ numbers, source });
       if (!res.ok) {
         setError(res.fieldErrors?.numbers ?? res.error);
         return;
@@ -181,6 +307,24 @@ export function AddNumbersBox() {
           aria-invalid={Boolean(error)}
         />
       </Field>
+      <div className="space-y-1.5">
+        <p className="text-sm font-medium">Where are these numbers from?</p>
+        <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label="Where the numbers are from">
+          {CALLS_SOURCES.map((s) => (
+            <button
+              key={s}
+              type="button"
+              role="radio"
+              aria-checked={source === s}
+              onClick={() => setSource(s)}
+              className={cn("min-h-9 rounded-full border px-3 text-sm transition-colors", source === s ? "border-primary bg-primary/10 font-medium text-primary" : "text-muted-foreground hover:bg-muted")}
+            >
+              {s === "OTHER" ? "Not sure" : SOURCE_LABEL[s]}
+            </button>
+          ))}
+        </div>
+        <p className="text-xs text-muted-foreground">Saved for new customers only, so the Marketing report knows where people come from. Messages from WhatsApp ads are added by themselves.</p>
+      </div>
       <ErrorBox error={error} />
       {skipped ? (
         <div className="space-y-1 rounded-lg border bg-muted/40 px-3 py-2 text-sm">
@@ -205,7 +349,7 @@ export function AddNumbersBox() {
 
 /* ---------- List ---------- */
 
-export function EnquiryList({ enquiries, emptyText }: { enquiries: EnquiryDTO[]; emptyText: string }) {
+export function EnquiryList({ enquiries, emptyText, texts, onCustomerPage = false }: { enquiries: EnquiryDTO[]; emptyText: string; texts: ReminderTexts; onCustomerPage?: boolean }) {
   const [logging, setLogging] = useState<EnquiryDTO | null>(null);
   const [editing, setEditing] = useState<EnquiryDTO | null>(null);
   const [visiting, setVisiting] = useState<EnquiryDTO | null>(null);
@@ -233,7 +377,7 @@ export function EnquiryList({ enquiries, emptyText }: { enquiries: EnquiryDTO[];
     <>
       <ul className="divide-y rounded-2xl border bg-card shadow-xs">
         {enquiries.map((e) => (
-          <EnquiryRow key={e.id} enquiry={e} onLog={() => setLogging(e)} onEdit={() => setEditing(e)} onVisited={() => setVisiting(e)} />
+          <EnquiryRow key={e.id} enquiry={e} texts={texts} showCustomerLink={!onCustomerPage} onLog={() => setLogging(e)} onEdit={() => setEditing(e)} onVisited={() => setVisiting(e)} />
         ))}
       </ul>
 
@@ -275,10 +419,26 @@ export function EnquiryList({ enquiries, emptyText }: { enquiries: EnquiryDTO[];
   );
 }
 
-function EnquiryRow({ enquiry: e, onLog, onEdit, onVisited }: { enquiry: EnquiryDTO; onLog: () => void; onEdit: () => void; onVisited: () => void }) {
+function EnquiryRow({
+  enquiry: e,
+  texts,
+  showCustomerLink,
+  onLog,
+  onEdit,
+  onVisited,
+}: {
+  enquiry: EnquiryDTO;
+  texts: ReminderTexts;
+  showCustomerLink: boolean;
+  onLog: () => void;
+  onEdit: () => void;
+  onVisited: () => void;
+}) {
   const [open, setOpen] = useState(false);
   const isOpen = e.status !== "VISITED" && e.status !== "NOT_INTERESTED";
   const line = statusLine(e);
+  const reminder = e.kind !== "LEAD";
+  const key = phoneKey(e.phone);
 
   return (
     <li className="px-4 py-3">
@@ -289,6 +449,8 @@ function EnquiryRow({ enquiry: e, onLog, onEdit, onVisited }: { enquiry: Enquiry
               {e.name ?? e.phone}
             </a>
             <KindChip kind={e.kind} />
+            {/* Where the number came from, e.g. "WhatsApp ad: Lace wig sale". */}
+            {e.kind === "LEAD" && e.source ? <SourceChip source={e.source} adHeadline={e.adHeadline} /> : null}
             {/* A servicing entry nobody has called yet is just "due"; its kind chip says enough. */}
             {e.kind !== "LEAD" && e.status === "CALL_BACK" && !e.calls.length ? null : <StatusChip status={e.status} />}
           </p>
@@ -321,6 +483,7 @@ function EnquiryRow({ enquiry: e, onLog, onEdit, onVisited }: { enquiry: Enquiry
         <div className="flex shrink-0 flex-wrap items-center gap-2">
           {isOpen ? (
             <>
+              {reminder ? <SendReminderButton enquiry={e} texts={texts} /> : null}
               <Button size="lg" variant="outline" className="h-11" render={<a href={telLink(e.phone)} />}>
                 <Phone /> Call
               </Button>
@@ -332,9 +495,16 @@ function EnquiryRow({ enquiry: e, onLog, onEdit, onVisited }: { enquiry: Enquiry
               </Button>
             </>
           ) : null}
-          <Button size="icon-lg" variant="ghost" className="size-11 text-emerald-700 dark:text-emerald-400" render={<a href={whatsappLink(e.phone)} target="_blank" rel="noreferrer" />} aria-label="Open in WhatsApp">
-            <MessageCircle />
-          </Button>
+          {reminder && isOpen ? null : (
+            <Button size="icon-lg" variant="ghost" className="size-11 text-emerald-700 dark:text-emerald-400" render={<a href={whatsappLink(e.phone)} target="_blank" rel="noreferrer" />} aria-label="Open in WhatsApp">
+              <MessageCircle />
+            </Button>
+          )}
+          {key && showCustomerLink ? (
+            <Button size="icon-lg" variant="ghost" className="size-11 text-muted-foreground" render={<Link href={`/customers/${key}`} />} aria-label="Customer page">
+              <UserRound />
+            </Button>
+          ) : null}
           <Button size="icon-lg" variant="ghost" className="size-11 text-muted-foreground" onClick={onEdit} aria-label="Edit details">
             <Pencil />
           </Button>
@@ -351,7 +521,7 @@ function EnquiryRow({ enquiry: e, onLog, onEdit, onVisited }: { enquiry: Enquiry
               {e.calls.map((c) => (
                 <li key={c.id}>
                   <span className="font-medium">{RESULT_TEXT[c.result]}</span>
-                  {c.followUpOn && c.result !== "NOT_INTERESTED" ? <span> · {formatDate(c.followUpOn)}</span> : null}
+                  {c.followUpOn && c.result !== "NOT_INTERESTED" ? <span> · {c.result === "WHATSAPP_SENT" ? "call again " : ""}{formatDate(c.followUpOn)}</span> : null}
                   <span className="text-muted-foreground">
                     {" "}
                     — {formatDateTime(c.calledAt)} by {c.calledByName}
@@ -369,7 +539,10 @@ function EnquiryRow({ enquiry: e, onLog, onEdit, onVisited }: { enquiry: Enquiry
 
 /* ---------- Log call ---------- */
 
-const RESULT_OPTIONS: { value: CallResult; label: string; hint: string; icon: React.ComponentType<{ className?: string }> }[] = [
+/** What staff pick after a phone call (a WhatsApp send is noted by its own button). */
+type SpokenResult = Exclude<CallResult, "WHATSAPP_SENT">;
+
+const RESULT_OPTIONS: { value: SpokenResult; label: string; hint: string; icon: React.ComponentType<{ className?: string }> }[] = [
   { value: "COMING", label: "Coming", hint: "Pick the day", icon: Store },
   { value: "CALL_BACK", label: "Call back later", hint: "Pick when", icon: CalendarCheck },
   { value: "NO_ANSWER", label: "No answer", hint: "Try again tomorrow", icon: PhoneMissed },
@@ -379,7 +552,7 @@ const RESULT_OPTIONS: { value: CallResult; label: string; hint: string; icon: Re
 function LogCallForm({ enquiry, close }: { enquiry: EnquiryDTO; close: () => void }) {
   const id = useId();
   const today = toDateParam(new Date());
-  const [result, setResult] = useState<CallResult | null>(null);
+  const [result, setResult] = useState<SpokenResult | null>(null);
   const [date, setDate] = useState(today);
   const [name, setName] = useState(enquiry.name ?? "");
   const [interest, setInterest] = useState(enquiry.interest ?? "");
@@ -389,7 +562,7 @@ function LogCallForm({ enquiry, close }: { enquiry: EnquiryDTO; close: () => voi
   const [pending, start] = useTransition();
   const needsDate = result === "COMING" || result === "CALL_BACK";
 
-  const pick = (r: CallResult) => {
+  const pick = (r: SpokenResult) => {
     setResult(r);
     // Coming usually means today; a call-back usually means tomorrow.
     if (r === "CALL_BACK" && date === today) setDate(toDateParam(addDaysInZone(startOfDayInZone(new Date()), 1)));

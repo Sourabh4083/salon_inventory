@@ -3,6 +3,9 @@ import { zonedDate } from "@/lib/timezone";
 
 const UNIT_VALUES = ["PIECE", "PACK", "BOX", "BOTTLE", "ROLL", "SET", "PAIR", "METER"] as const;
 
+/** Same values as the LeadSource enum (how a customer first found the shop). */
+export const LEAD_SOURCE_VALUES = ["WHATSAPP_AD", "WHATSAPP_ORGANIC", "WALK_IN", "PHONE_CALL", "JUSTDIAL", "INSTAGRAM", "FACEBOOK", "GOOGLE", "REFERRAL", "OTHER"] as const;
+
 const trimmed = (max: number) => z.string().trim().max(max);
 
 /** Optional text: empty string -> undefined/null */
@@ -214,6 +217,8 @@ const billBase = z.object({
   notes: optionalText(500),
   /** Employees who worked on the customer; optional. */
   employeeIds: employeeIdsInput.default([]),
+  /** First-time customer only: how they heard about the shop (the bill screen asks). */
+  customerSource: z.enum(LEAD_SOURCE_VALUES).optional(),
 });
 
 /** A pay-later bill must say who owes the money. */
@@ -489,6 +494,8 @@ export const expenseSchema = z.object({
   /** Owner only; the manager's entries are always dated today. */
   spentOn: optionalDateInput,
   paymentMethod: z.enum(PAYMENT_METHODS).default("CASH"),
+  /** Spent on Facebook/Instagram/Google ads (the Marketing report sets it against ad customers). */
+  forAds: z.boolean().default(false),
 });
 export type ExpenseInput = z.input<typeof expenseSchema>;
 export type ExpenseData = z.output<typeof expenseSchema>;
@@ -599,14 +606,18 @@ export function splitPhoneNumbers(text: string): { numbers: string[]; invalid: s
 }
 
 export const addNumbersSchema = z
-  .object({ numbers: z.string().max(5000, "That is too much text at once.") })
+  .object({
+    numbers: z.string().max(5000, "That is too much text at once."),
+    /** Where these numbers came from; recorded for numbers the shop has never seen. */
+    source: z.enum(LEAD_SOURCE_VALUES).default("OTHER"),
+  })
   .transform((v, ctx) => {
     const out = splitPhoneNumbers(v.numbers);
     if (!out.numbers.length && !out.invalid.length) {
       ctx.addIssue({ code: "custom", path: ["numbers"], message: "Enter at least one mobile number." });
       return z.NEVER;
     }
-    return out;
+    return { ...out, source: v.source };
   });
 export type AddNumbersInput = z.input<typeof addNumbersSchema>;
 export type AddNumbersData = z.output<typeof addNumbersSchema>;
@@ -644,6 +655,41 @@ export const callLogSchema = z
   });
 export type CallLogInput = z.input<typeof callLogSchema>;
 export type CallLogData = z.output<typeof callLogSchema>;
+
+// ---- Customers (CRM) ----
+
+const tagsInput = z
+  .array(z.string())
+  .max(20, "Use at most 20 tags.")
+  .default([])
+  .transform((tags) => [...new Set(tags.map((t) => t.trim().replace(/\s+/g, " ").slice(0, 30)).filter(Boolean))]);
+
+const customerDetails = z.object({
+  name: optionalText(120),
+  source: z.enum(LEAD_SOURCE_VALUES, { message: "Pick where the customer came from." }),
+  tags: tagsInput,
+  notes: optionalText(1000),
+  birthday: optionalDateInput,
+});
+
+export const customerCreateSchema = customerDetails.extend({ phone: singlePhone });
+export type CustomerCreateInput = z.input<typeof customerCreateSchema>;
+export type CustomerCreateData = z.output<typeof customerCreateSchema>;
+
+export const customerEditSchema = customerDetails;
+export type CustomerEditInput = z.input<typeof customerEditSchema>;
+export type CustomerEditData = z.output<typeof customerEditSchema>;
+
+/** WhatsApp texts in Settings; an empty box goes back to the built-in wording. */
+const messageText = optionalText(1000);
+export const messageTemplatesSchema = z.object({
+  service: messageText,
+  replace: messageText,
+  missYou: messageText,
+  payment: messageText,
+});
+export type MessageTemplatesInput = z.input<typeof messageTemplatesSchema>;
+export type MessageTemplatesData = z.output<typeof messageTemplatesSchema>;
 
 // ---- Attendance ----
 

@@ -34,7 +34,10 @@ export type Permission =
   | "data.export"
   | "bill.collect"
   | "enquiry.manage"
-  | "attendance.mark";
+  | "attendance.mark"
+  | "customer.view"
+  | "customer.manage"
+  | "customer.delete";
 
 const MANAGER_PERMISSIONS: Permission[] = [
   "dashboard.view",
@@ -65,6 +68,10 @@ const MANAGER_PERMISSIONS: Permission[] = [
   // The manager is in the shop every day, so they mark who came. Deciding whether a
   // leave is paid stays with the owner (employee.manage).
   "attendance.mark",
+  // Customers (CRM): staff look people up, call/WhatsApp them and keep their notes and tags.
+  // Spending totals stay with report.view; deleting a customer is the owner's call.
+  "customer.view",
+  "customer.manage",
 ];
 
 const OWNER_PERMISSIONS: Permission[] = [
@@ -88,6 +95,7 @@ const OWNER_PERMISSIONS: Permission[] = [
   "expense.manage",
   "bill.edit",
   "data.export",
+  "customer.delete",
 ];
 
 const ROLE_PERMISSIONS: Record<Role, ReadonlySet<Permission>> = {

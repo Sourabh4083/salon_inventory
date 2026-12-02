@@ -6,6 +6,7 @@ import type { SessionUser } from "@/lib/auth/session";
 import { recordAudit } from "@/lib/services/audit";
 import { applyChange, lockProduct } from "@/lib/services/inventory";
 import { closeEnquiryForBill } from "@/lib/services/enquiries";
+import { recordCustomer } from "@/lib/services/customers";
 import { removeRemindersForBill, syncRemindersForEditedBill, updateServiceReminders } from "@/lib/services/service-reminders";
 import { assertBillingEmployees } from "@/lib/services/open-bills";
 import { fromPaise, toPaise } from "@/lib/money";
@@ -314,6 +315,8 @@ export async function createBill(data: BillCreateData, actor: SessionUser): Prom
 
       await closeEnquiryForBill(tx, bill, actor.id);
       await updateServiceReminders(tx, bill, items, actor.id);
+      // A new number becomes a customer (source as picked on the bill screen, else walk-in).
+      await recordCustomer(tx, { phone: data.customerPhone, name: data.customerName, source: data.customerSource ?? "WALK_IN", at: now, nameMode: "override" });
 
       await recordAudit(tx, {
         action: "BILL_CREATED",
@@ -750,6 +753,7 @@ export async function updateBill(data: BillUpdateData, actor: SessionUser): Prom
       items,
       actor.id,
     );
+    await recordCustomer(tx, { phone: data.customerPhone, name: data.customerName, source: "WALK_IN", at: data.billedAt, nameMode: "override" });
 
     const dateMoved = bill.createdAt.getTime() !== data.billedAt.getTime();
     await recordAudit(tx, {

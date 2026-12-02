@@ -8,7 +8,7 @@ import { lookupProductByCodeAction, quickSearchProductsAction } from "@/app/acti
 import { createBillAction, discardOpenBillAction, saveOpenBillAction, updateBillAction } from "@/app/actions/billing";
 import type { ProductDTO } from "@/lib/services/products";
 import type { ServiceDTO } from "@/lib/services/billing";
-import type { PaymentMethod } from "@/generated/prisma/enums";
+import type { LeadSource, PaymentMethod } from "@/generated/prisma/enums";
 import { formatMoney } from "@/lib/format";
 import { fromPaise, toPaise, trimMoney } from "@/lib/money";
 import { cn } from "@/lib/utils";
@@ -141,6 +141,7 @@ export function BillComposer({
   open,
   employees = [],
   serviceProductIds = [],
+  prefill,
 }: {
   services: ServiceDTO[];
   currencySymbol: string;
@@ -150,6 +151,8 @@ export function BillComposer({
   employees?: { id: string; name: string }[];
   /** Products already on the bill whose category needs servicing (for the mobile-number hint). */
   serviceProductIds?: string[];
+  /** "New bill" from a customer's page: their name and number filled in. */
+  prefill?: { name: string; phone: string };
 }) {
   const router = useRouter();
   const init = edit ?? open;
@@ -162,8 +165,10 @@ export function BillComposer({
     setErrors((prev) => ({ ...prev, employeeIds: "" }));
   };
   const [discarding, setDiscarding] = useState(false);
-  const [customerName, setCustomerName] = useState(init?.customerName ?? "");
-  const [customerPhone, setCustomerPhone] = useState(init?.customerPhone ?? "");
+  const [customerName, setCustomerName] = useState(init?.customerName ?? prefill?.name ?? "");
+  const [customerPhone, setCustomerPhone] = useState(init?.customerPhone ?? prefill?.phone ?? "");
+  /** New customer only: how they heard about the shop (asked under the phone number). */
+  const [customerSource, setCustomerSource] = useState<LeadSource | null>(null);
   const [discount, setDiscount] = useState(init?.discount ?? "");
   const [payment, setPayment] = useState<PaymentMethod>(edit?.paymentMethod ?? "CASH");
   const [payLater, setPayLater] = useState(edit?.payLater ?? false);
@@ -191,6 +196,7 @@ export function BillComposer({
     setEmployeeIds([]);
     setCustomerName("");
     setCustomerPhone("");
+    setCustomerSource(null);
     setDiscount("");
     setPayment("CASH");
     setPayLater(false);
@@ -358,7 +364,7 @@ export function BillComposer({
       try {
         res = edit
           ? await updateBillAction({ ...payload, billId: edit.billId, billedAt })
-          : await createBillAction({ ...payload, openBillId: open?.id, ...(isNew ? { requestKey } : {}) });
+          : await createBillAction({ ...payload, customerSource: customerSource ?? undefined, openBillId: open?.id, ...(isNew ? { requestKey } : {}) });
       } catch {
         // No answer from the server (internet dropped, app just updated): keep everything on screen.
         const message = isNew ? LOST_CONNECTION : "Couldn't reach the server. Check the internet and try again.";
@@ -631,6 +637,8 @@ export function BillComposer({
             errors={errors}
             required={payLater}
             currencySymbol={currencySymbol}
+            source={edit ? undefined : customerSource}
+            onSourceChange={edit ? undefined : setCustomerSource}
           />
           {!customerPhone.trim() && lines.some((l) => l.productId && serviceIds.has(l.productId)) ? (
             <p className="-mt-2 flex items-start gap-2 rounded-xl bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:bg-amber-500/10 dark:text-amber-200">

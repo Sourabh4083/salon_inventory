@@ -1,6 +1,6 @@
 import { prisma } from "@/lib/db";
 import type { Prisma } from "@/generated/prisma/client";
-import type { CallResult, EnquiryKind, EnquiryStatus } from "@/generated/prisma/enums";
+import type { CallResult, EnquiryKind, EnquiryStatus, LeadSource } from "@/generated/prisma/enums";
 import { AppError } from "@/lib/errors";
 import { can } from "@/lib/permissions";
 import { recordAudit } from "@/lib/services/audit";
@@ -8,6 +8,8 @@ import { endOfDay, startOfDay } from "@/lib/dates";
 import { addDaysInZone, addMonthsInZone } from "@/lib/timezone";
 import { phoneKey } from "@/lib/phone";
 import { PAGE_SIZE, REPLACE_AFTER_MONTHS, SERVICE_EVERY_DAYS } from "@/lib/constants";
+import { WHATSAPP_FOLLOW_UP_DAYS } from "@/lib/customer-labels";
+import { recordCustomer } from "@/lib/services/customers";
 import type { SessionUser } from "@/lib/auth/session";
 import type { AddNumbersData, CallLogData, EnquiryEditData } from "@/lib/validation/schemas";
 
@@ -62,6 +64,9 @@ export type EnquiryDTO = {
   lastServiceAt: string | null;
   /** SERVICE / REPLACE: 7 months after buying. */
   replaceOn: string | null;
+  /** Where this number first came from (the customer record), e.g. a WhatsApp ad; null when unknown or not looked up. */
+  source: LeadSource | null;
+  adHeadline: string | null;
   calls: EnquiryCallDTO[];
 };
 
@@ -87,13 +92,16 @@ function toEnquiryDTO(e: EnquiryRow): EnquiryDTO {
     visitedBillId: e.visitedBillId,
     visitedBillNumber: e.visitedBill?.billNumber ?? null,
     createdAt: e.createdAt.toISOString(),
-    createdByName: e.createdBy.name,
+    // No person: the app added it when a WhatsApp message arrived.
+    createdByName: e.createdBy?.name ?? "WhatsApp",
     sourceBillId: e.sourceBillId,
     sourceBillNumber: e.sourceBill?.billNumber ?? null,
     boughtAt: e.sourceBill?.createdAt.toISOString() ?? null,
     serviceOn: e.kind === "SERVICE" && e.cycleStart ? addDaysInZone(e.cycleStart, SERVICE_EVERY_DAYS).toISOString() : null,
     lastServiceAt: e.kind === "REPLACE" && e.cycleStart && e.sourceBill && e.cycleStart.getTime() !== e.sourceBill.createdAt.getTime() ? e.cycleStart.toISOString() : null,
     replaceOn: e.kind !== "LEAD" && e.sourceBill ? addMonthsInZone(e.sourceBill.createdAt, REPLACE_AFTER_MONTHS).toISOString() : null,
+    source: null,
+    adHeadline: null,
     calls: e.calls.map((c) => ({
       id: c.id,
       result: c.result,
@@ -192,6 +200,17 @@ export async function rollOverDueReplacements(now = new Date()): Promise<number>
   return due.length;
 }
 
+/** DTOs for a list, with where each number first came from (one lookup for the whole list). */
+async function toEnquiryDTOs(rows: EnquiryRow[]): Promise<EnquiryDTO[]> {
+  const keys = [...new Set(rows.map((r) => r.phoneKey))];
+  const customers = keys.length ? await prisma.customer.findMany({ where: { phoneKey: { in: keys } }, select: { phoneKey: true, source: true, adHeadline: true } }) : [];
+  const byKey = new Map(customers.map((c) => [c.phoneKey, c]));
+  return rows.map((r) => {
+    const c = byKey.get(r.phoneKey);
+    return { ...toEnquiryDTO(r), source: c?.source ?? null, adHeadline: c?.adHeadline ?? null };
+  });
+}
+
 export type EnquiryPage = { items: EnquiryDTO[]; total: number; page: number; pageSize: number; pageCount: number };
 
 export async function listEnquiries(params: { tab: CallsTab; search?: string; page?: number; pageSize?: number }, actor: SessionUser, now = new Date()): Promise<EnquiryPage> {
@@ -205,7 +224,7 @@ export async function listEnquiries(params: { tab: CallsTab; search?: string; pa
     // The day's call list is short; its order mixes two dates, so sort it here.
     const rows = (await prisma.enquiry.findMany({ where, include: enquiryInclude, take: 1000 })).sort(todayOrder);
     return {
-      items: rows.slice((page - 1) * pageSize, page * pageSize).map(toEnquiryDTO),
+      items: await toEnquiryDTOs(rows.slice((page - 1) * pageSize, page * pageSize)),
       total: rows.length,
       page,
       pageSize,
@@ -219,13 +238,37 @@ export async function listEnquiries(params: { tab: CallsTab; search?: string; pa
     prisma.enquiry.findMany({ where, orderBy, include: enquiryInclude, skip: (page - 1) * pageSize, take: pageSize }),
     prisma.enquiry.count({ where }),
   ]);
-  return { items: rows.map(toEnquiryDTO), total, page, pageSize, pageCount: Math.max(1, Math.ceil(total / pageSize)) };
+  return { items: await toEnquiryDTOs(rows), total, page, pageSize, pageCount: Math.max(1, Math.ceil(total / pageSize)) };
 }
 
 export async function callsTabCounts(actor: SessionUser, now = new Date()): Promise<Record<CallsTab, number>> {
   assertCan(actor);
   const counts = await Promise.all(CALLS_TABS.map((tab) => prisma.enquiry.count({ where: tabWhere(tab, now) })));
   return Object.fromEntries(CALLS_TABS.map((tab, i) => [tab, counts[i]])) as Record<CallsTab, number>;
+}
+
+/**
+ * Servicing / replacement customers on today's list, for "Send today's reminders" (one WhatsApp
+ * after another). Those already sent a message today are left out, so the round can be resumed.
+ */
+export async function listDueReminders(actor: SessionUser, now = new Date()): Promise<EnquiryDTO[]> {
+  assertCan(actor);
+  const rows = await prisma.enquiry.findMany({
+    where: {
+      AND: [tabWhere("today", now), { kind: { in: ["SERVICE", "REPLACE"] } }],
+      NOT: { calls: { some: { result: "WHATSAPP_SENT", calledAt: { gte: startOfDay(now) } } } },
+    },
+    include: enquiryInclude,
+    take: 500,
+  });
+  return toEnquiryDTOs(rows.sort(todayOrder));
+}
+
+/** A customer's open call-list entries (leads and reminders), for their customer page. */
+export async function listOpenEnquiriesFor(key: string, actor: SessionUser): Promise<EnquiryDTO[]> {
+  assertCan(actor);
+  const rows = await prisma.enquiry.findMany({ where: { phoneKey: key, status: { in: OPEN_STATUSES } }, include: enquiryInclude, orderBy: { createdAt: "desc" }, take: 20 });
+  return toEnquiryDTOs(rows);
 }
 
 /* ---------- Mutations ---------- */
@@ -252,6 +295,9 @@ export async function addNumbers(input: AddNumbersData, actor: SessionUser): Pro
       }
     }
     const fresh = [...byKey.entries()];
+    // Every valid number becomes a customer; one the shop already knows keeps its first source.
+    const now = new Date();
+    for (const phone of input.numbers) await recordCustomer(tx, { phone, source: input.source, at: now, nameMode: "fill" });
     if (fresh.length) {
       await tx.enquiry.createMany({ data: fresh.map(([key, phone]) => ({ phone, phoneKey: key, createdById: actor.id })) });
       await recordAudit(tx, {
@@ -295,7 +341,41 @@ const RESULT_TEXT: Record<CallResult, string> = {
   CALL_BACK: "call back later",
   NO_ANSWER: "no answer",
   NOT_INTERESTED: "not interested",
+  WHATSAPP_SENT: "sent a WhatsApp message",
 };
+
+/**
+ * Staff pressed "Send WhatsApp" on a servicing/replacement (or any) entry: noted in its history.
+ * If the customer doesn't come, they are back on the call list in 2 days (or on the day the
+ * reminder is due, if that is later). Someone who already said they are coming keeps that day.
+ */
+export async function logWhatsappSent(enquiryId: string, actor: SessionUser, now = new Date()): Promise<EnquiryDTO> {
+  assertCan(actor);
+  const today = startOfDay(now);
+  const followUp = addDaysInZone(today, WHATSAPP_FOLLOW_UP_DAYS);
+  const updated = await prisma.$transaction(async (tx) => {
+    const existing = await tx.enquiry.findUnique({ where: { id: enquiryId } });
+    if (!existing) throw new AppError("Enquiry not found.", "NOT_FOUND");
+    if (!OPEN_STATUSES.includes(existing.status)) throw new AppError("This enquiry is already closed.");
+    const comingLater = existing.status === "COMING" && existing.comingOn && existing.comingOn >= today;
+    const nextCallOn = existing.nextCallOn && existing.nextCallOn > followUp ? existing.nextCallOn : followUp;
+    await tx.enquiryCall.create({ data: { enquiryId, result: "WHATSAPP_SENT", followUpOn: comingLater ? existing.comingOn : nextCallOn, calledById: actor.id, calledAt: now } });
+    const enquiry = await tx.enquiry.update({
+      where: { id: enquiryId },
+      data: comingLater ? {} : { status: "CALL_BACK", nextCallOn, comingOn: null },
+      include: enquiryInclude,
+    });
+    await recordAudit(tx, {
+      action: "ENQUIRY_WHATSAPP_SENT",
+      entityType: "Enquiry",
+      entityId: enquiryId,
+      summary: `WhatsApp sent to ${label(enquiry)}${enquiry.kind === "LEAD" ? "" : ` (${enquiry.kind === "SERVICE" ? "servicing" : "replacement"} reminder)`}`,
+      actorId: actor.id,
+    });
+    return enquiry;
+  });
+  return toEnquiryDTO(updated);
+}
 
 export async function logCall(input: CallLogData, actor: SessionUser, now = new Date()): Promise<EnquiryDTO> {
   assertCan(actor);

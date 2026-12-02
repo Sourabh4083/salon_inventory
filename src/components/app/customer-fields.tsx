@@ -2,13 +2,16 @@
 
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { History, LoaderCircle, PhoneIncoming, UserRound } from "lucide-react";
+import { ExternalLink, History, LoaderCircle, Megaphone, PhoneIncoming, UserRound } from "lucide-react";
 import { customerHistoryAction, searchCustomersAction } from "@/app/actions/billing";
 import type { CustomerHistoryDTO, CustomerSuggestionDTO } from "@/lib/services/customers";
 import type { CalledLeadDTO } from "@/lib/services/enquiries";
 import { formatDate, formatMoney } from "@/lib/format";
 import { phoneKey } from "@/lib/phone";
 import { RESULT_TEXT } from "@/lib/enquiry-labels";
+import { BILL_SOURCES, SOURCE_LABEL } from "@/lib/customer-labels";
+import type { LeadSource } from "@/generated/prisma/enums";
+import { cn } from "@/lib/utils";
 import { Input } from "@/components/ui/input";
 import { Field } from "@/components/app/field";
 
@@ -25,6 +28,8 @@ export function CustomerFields({
   errors,
   required,
   currencySymbol,
+  source,
+  onSourceChange,
 }: {
   name: string;
   phone: string;
@@ -33,6 +38,9 @@ export function CustomerFields({
   errors: Record<string, string>;
   required: boolean;
   currencySymbol: string;
+  /** New bills only: "How did you hear about us?" for a number the shop has never seen. */
+  source?: LeadSource | null;
+  onSourceChange?: (v: LeadSource | null) => void;
 }) {
   const [suggestions, setSuggestions] = useState<CustomerSuggestionDTO[]>([]);
   const [open, setOpen] = useState(false);
@@ -111,6 +119,9 @@ export function CustomerFields({
   const current = key && history?.history.phoneKey === key ? history : null;
   const shown = current && current.history.visits > 0 ? current.history : null;
   const lead = current?.calledLead ?? null;
+  const known = current?.history.customer ?? null;
+  // Asked once the number is complete and checked: only for someone the shop has never seen.
+  const askSource = Boolean(onSourceChange && current && !known);
 
   return (
     <div className="space-y-3">
@@ -188,6 +199,23 @@ export function CustomerFields({
 
       {lead ? <CalledLeadNote lead={lead} nameEmpty={!name.trim()} onUseName={onNameChange} /> : null}
 
+      {askSource && onSourceChange ? <SourcePicker value={source ?? null} onChange={onSourceChange} /> : null}
+
+      {known && key ? (
+        <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+          {known.source === "WHATSAPP_AD" ? (
+            <span className="inline-flex items-center gap-1 font-medium text-fuchsia-700 dark:text-fuchsia-300">
+              <Megaphone className="size-3.5" /> Came from a WhatsApp ad{known.adHeadline ? `: ${known.adHeadline}` : ""}
+            </span>
+          ) : (
+            <span>Found us by: {SOURCE_LABEL[known.source]}</span>
+          )}
+          <Link href={`/customers/${key}`} target="_blank" className="inline-flex items-center gap-1 font-medium text-primary hover:underline">
+            Customer page <ExternalLink className="size-3" />
+          </Link>
+        </p>
+      ) : null}
+
       {shown ? (
         <div className="rounded-xl border bg-muted/40 px-3 py-2.5 text-sm">
           <p className="flex items-center gap-2 font-medium">
@@ -215,6 +243,35 @@ export function CustomerFields({
           ) : null}
         </div>
       ) : null}
+    </div>
+  );
+}
+
+/** One tap, optional: walk-in unless staff pick something else. */
+function SourcePicker({ value, onChange }: { value: LeadSource | null; onChange: (v: LeadSource | null) => void }) {
+  const current = value ?? "WALK_IN";
+  return (
+    <div className="rounded-xl border border-dashed px-3 py-2.5">
+      <p className="text-sm font-medium">
+        New customer · how did they hear about us? <span className="font-normal text-muted-foreground">(optional)</span>
+      </p>
+      <div className="mt-2 flex flex-wrap gap-1.5" role="radiogroup" aria-label="How did they hear about us">
+        {BILL_SOURCES.map((s) => (
+          <button
+            key={s}
+            type="button"
+            role="radio"
+            aria-checked={current === s}
+            onClick={() => onChange(s === "WALK_IN" ? null : s)}
+            className={cn(
+              "min-h-9 rounded-full border px-3 text-sm transition-colors",
+              current === s ? "border-primary bg-primary/10 font-medium text-primary" : "text-muted-foreground hover:bg-muted",
+            )}
+          >
+            {SOURCE_LABEL[s]}
+          </button>
+        ))}
+      </div>
     </div>
   );
 }

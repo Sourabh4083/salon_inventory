@@ -21,6 +21,8 @@ export type ExpenseDTO = {
   amount: string;
   description: string;
   paymentMethod: PaymentMethod;
+  /** Spent on ads (Marketing report). */
+  forAds: boolean;
   createdAt: string;
   createdByName: string;
   canEdit: boolean;
@@ -46,6 +48,7 @@ function toExpenseDTO(e: ExpenseRow, actor: SessionUser): ExpenseDTO {
     amount: e.amount.toString(),
     description: e.description,
     paymentMethod: e.paymentMethod,
+    forAds: e.forAds,
     createdAt: e.createdAt.toISOString(),
     createdByName: e.createdBy.name,
     canEdit: can(actor.role, "expense.manage"),
@@ -110,7 +113,7 @@ export async function createExpense(input: ExpenseData, actor: SessionUser): Pro
   const spentOn = resolveSpentOn(input.spentOn, actor);
   const created = await prisma.$transaction(async (tx) => {
     const expense = await tx.expense.create({
-      data: { spentOn, amount: input.amount, description: input.description, paymentMethod: input.paymentMethod, createdById: actor.id },
+      data: { spentOn, amount: input.amount, description: input.description, paymentMethod: input.paymentMethod, forAds: input.forAds, createdById: actor.id },
       include: expenseInclude,
     });
     await recordAudit(tx, {
@@ -134,7 +137,7 @@ export async function updateExpense(id: string, input: ExpenseData, actor: Sessi
     const spentOn = input.spentOn && !isToday(input.spentOn, existing.spentOn) ? resolveSpentOn(input.spentOn, actor) : existing.spentOn;
     const expense = await tx.expense.update({
       where: { id },
-      data: { spentOn, amount: input.amount, description: input.description, paymentMethod: input.paymentMethod },
+      data: { spentOn, amount: input.amount, description: input.description, paymentMethod: input.paymentMethod, forAds: input.forAds },
       include: expenseInclude,
     });
     await recordAudit(tx, {

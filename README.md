@@ -27,6 +27,7 @@ ledger, money is handled in integer paise, and all permissions are enforced on t
 - [Business rules](#business-rules)
 - [Testing](#testing)
 - [Deployment](#deployment)
+- [WhatsApp setup (Meta, free)](#whatsapp-setup-meta-free)
 - [Security](#security)
 - [Troubleshooting](#troubleshooting)
 - [Roadmap](#roadmap)
@@ -96,6 +97,19 @@ ledger, money is handled in integer paise, and all permissions are enforced on t
   due 25 days later. A later bill from the same number (15 or more days on) counts as the servicing
   visit and starts the next 25 days. Seven months after purchase the same card becomes a replacement
   reminder. Editing or cancelling a bill updates its reminders.
+- **Customers (CRM)**: one list of everyone who bought, called or messaged, made by itself from bills
+  with a phone number, numbers added on Calls and incoming WhatsApp messages. Each customer has where
+  they first came from (WhatsApp ad, WhatsApp, walk-in, JustDial, Instagram, ...; the first contact
+  decides), tags, notes and birthday. Lists: Due for servicing / replacement, Owes money, Not visited
+  in 60+ days, New this month, Messaged but never came; search and filter by source or tag; Excel
+  export. Each customer's page shows visits, spending, what they owe and one timeline of WhatsApp
+  messages, bills, payments and calls. Visits and money are always read from bills, never copied.
+- **WhatsApp (free)**: incoming messages arrive through Meta's WhatsApp Cloud API webhook
+  (receive-only). A message from a Click-to-WhatsApp ad is tagged with the ad; someone new is added
+  to Calls. Replies and reminders go out through `wa.me` links with the text already typed (Servicing
+  due, Replacement due, We miss you, Payment reminder; editable in Settings), so staff press Send in
+  WhatsApp. Sending a servicing reminder is noted on Calls and the follow-up call moves 2 days on;
+  "Send today's reminders" walks through everyone due. Message text is kept for 90 days.
 - **Employees**: staff records, masked Aadhaar number, document uploads (JPG, PNG, WebP or PDF up to
   4 MB, stored in PostgreSQL), monthly salary, salary payment log and cash advances.
 - **Attendance**: Present, Absent, Half day, Holiday and Leave per day, a Mark all present button, and a
@@ -108,11 +122,15 @@ ledger, money is handled in integer paise, and all permissions are enforced on t
   - **Cash vs Bank**: running balances from the opening amounts the owner counted, with every bill
     payment, expense, order and salary taken from Cash or Bank by its payment method, and a passbook
     of every entry.
+  - **Marketing**: customers who came to the shop (counted on the day they were billed): from WhatsApp
+    ads vs organic (everyone else, including bills without a phone), what they spent, new enquiries
+    by source, results per ad, ad spend (expenses ticked "ad spend"), cost per ad customer and sales per
+    ₹1 of ads, new vs returning customers, top customers, customers not seen for 60+ days.
 - **Cash moved to bank**: record a deposit; Cash goes down and Bank goes up by the same amount. It is not
   spending, so profit does not change.
 - **Owner withdrawals**: money one of the partners takes from the shop, with totals per owner. It lowers
   Cash or Bank but not profit. Owner names are set in Settings.
-- **Excel export** (owner): products, bills, sales report, expenses, salaries and stock activity.
+- **Excel export** (owner): products, bills, sales report, expenses, salaries, stock activity and customers.
 
 ### Platform
 
@@ -280,6 +298,9 @@ Copy `.env.example` to `.env`. The file is git-ignored; never commit secrets.
 | `DB_POOL_MAX` | no | Connections per app instance. Defaults to 2 on Vercel and 5 elsewhere |
 | `SEED_OWNER_PASSWORD`, `SEED_MANAGER_PASSWORD` | no | Passwords for the seeded demo accounts |
 | `EMBEDDED_PG_PORT` | no | Port for the embedded development database (default 5433) |
+| `WHATSAPP_VERIFY_TOKEN` | no | Any secret word; typed into Meta when saving the webhook. With `WHATSAPP_APP_SECRET` it turns WhatsApp intake on |
+| `WHATSAPP_APP_SECRET` | no | Meta app's App Secret; every incoming webhook must be signed with it |
+| `WHATSAPP_PHONE_NUMBER_ID` | no | Only accept messages to this WhatsApp number (Meta's Phone number ID) |
 
 Generate a session secret with:
 
@@ -438,6 +459,28 @@ Each serverless instance keeps its own small connection pool. On Supabase:
 
 The database is the only place stock history, bills and employee documents live. Schedule regular
 backups and test a restore.
+
+## WhatsApp setup (Meta, free)
+
+Incoming WhatsApp messages are free to receive. The app never sends messages through Meta (that would
+be paid per message); staff reply from the WhatsApp app and the buttons open `wa.me` with text typed.
+
+1. Create a Meta Business account, then at developers.facebook.com create an app (type **Business**)
+   and add the **WhatsApp** product.
+2. Connect the shop's number. Choose the option to keep using the **WhatsApp Business app** on the
+   phone together with the API (Meta calls it coexistence), and check that the number is eligible.
+   Until then Meta's free test number can be used.
+3. In **WhatsApp → Configuration → Webhook**: Callback URL `https://<your app>/api/whatsapp/webhook`,
+   Verify token = the value of `WHATSAPP_VERIFY_TOKEN`; then subscribe to the **messages** field.
+4. Copy **App settings → Basic → App secret** into `WHATSAPP_APP_SECRET`, and the number's
+   **Phone number ID** into `WHATSAPP_PHONE_NUMBER_ID`. Set all three on the host (e.g. Vercel) and
+   redeploy. Without them the webhook answers 404 and the feature is simply off.
+5. Run ads with **Click to WhatsApp** (destination: WhatsApp). Messages from those ads carry the ad's
+   id and headline, which the app uses to count customers per ad.
+6. Test: send "hi" to the number from another phone; it appears under Customers and on Calls.
+
+Record ad spend as an expense with **This is ad spend** ticked, so the Marketing report can work out
+the cost per ad customer.
 
 ## Security
 

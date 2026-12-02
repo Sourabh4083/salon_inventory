@@ -6,4 +6,5 @@ export const RESULT_TEXT: Record<CallResult, string> = {
   CALL_BACK: "Call back later",
   NO_ANSWER: "No answer",
   NOT_INTERESTED: "Not interested",
+  WHATSAPP_SENT: "WhatsApp sent",
 };

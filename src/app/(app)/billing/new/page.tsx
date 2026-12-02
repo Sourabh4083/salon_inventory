@@ -13,9 +13,11 @@ import { Button } from "@/components/ui/button";
 
 export const metadata: Metadata = { title: "New Bill" };
 
-export default async function NewBillPage({ searchParams }: { searchParams: Promise<{ open?: string }> }) {
+export default async function NewBillPage({ searchParams }: { searchParams: Promise<{ open?: string; name?: string; phone?: string }> }) {
   await requirePermissionPage("bill.create");
-  const { open: openId } = await searchParams;
+  const { open: openId, name, phone } = await searchParams;
+  // From a customer's page: "New bill" carries their name and number.
+  const prefill = !openId && phone ? { name: String(name ?? "").slice(0, 120), phone: String(phone).slice(0, 20) } : undefined;
   const openBill = openId ? await getOpenBill(openId) : null;
   // Completed or discarded on another device: back to the list.
   if (openId && !openBill) redirect("/billing");
@@ -53,6 +55,7 @@ export default async function NewBillPage({ searchParams }: { searchParams: Prom
         services={services}
         currencySymbol={settings.currencySymbol}
         open={open}
+        prefill={prefill}
         employees={employees}
         serviceProductIds={await productIdsNeedingService((openBill?.lines ?? []).flatMap((l) => (l.productId ? [l.productId] : [])))}
       />

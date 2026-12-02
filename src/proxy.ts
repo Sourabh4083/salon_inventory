@@ -13,8 +13,12 @@ import { verifySessionToken } from "@/lib/auth/token";
 // employees stays owner-only and is re-checked by each page.
 const OWNER_ONLY_PREFIXES = ["/users", "/settings", "/reports", "/activity", "/pricing", "/employees/new"];
 
+/** Called by Meta without a login; the route itself checks Meta's signature on every message. */
+const PUBLIC_API = ["/api/whatsapp/webhook"];
+
 export async function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl;
+  if (PUBLIC_API.includes(pathname)) return NextResponse.next();
   const token = request.cookies.get(SESSION_COOKIE)?.value;
   const claims = token ? await verifySessionToken(token) : null;
 
@@ -64,6 +68,7 @@ export const config = {
     "/expenses/:path*",
     "/orders/:path*",
     "/calls/:path*",
+    "/customers/:path*",
     "/attendance/:path*",
     "/api/:path*",
   ],

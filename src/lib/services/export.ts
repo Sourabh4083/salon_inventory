@@ -12,6 +12,9 @@ import { listExpenses } from "@/lib/services/expenses";
 import { getPurchaseReport } from "@/lib/services/orders";
 import { listEmployees } from "@/lib/services/employees";
 import { attendanceSummaries } from "@/lib/services/attendance";
+import { listCustomers } from "@/lib/services/customers";
+import { CUSTOMER_VIEWS, LEAD_SOURCES, SOURCE_LABEL, type CustomerView } from "@/lib/customer-labels";
+import type { LeadSource } from "@/generated/prisma/enums";
 import { isMonthParam, monthRange, resolveRange, toDateParam, toMonthParam } from "@/lib/dates";
 import { formatDate, formatDateTime } from "@/lib/format";
 import { MOVEMENT_LABEL, UNIT_LABEL, movementLabel } from "@/lib/constants";
@@ -24,7 +27,7 @@ import type { StockStatus } from "@/lib/stock-status";
  * holds exactly the rows the owner was looking at — all of them, not just one page.
  */
 
-export const EXPORT_KINDS = ["products", "bills", "sales-report", "expenses", "salaries", "stock-activity"] as const;
+export const EXPORT_KINDS = ["products", "bills", "sales-report", "expenses", "salaries", "stock-activity", "customers"] as const;
 export type ExportKind = (typeof EXPORT_KINDS)[number];
 
 export type ExportFile = { fileName: string; body: Buffer };
@@ -320,6 +323,32 @@ async function stockActivitySheets(p: Params): Promise<Sheet[]> {
   ];
 }
 
+/** The customer list as filtered on screen; also the owner's monthly backup of the CRM. */
+async function customersSheets(p: Params, actor: SessionUser): Promise<Sheet[]> {
+  const view = CUSTOMER_VIEWS.includes(p.view as CustomerView) ? (p.view as CustomerView) : "all";
+  const source = LEAD_SOURCES.includes(p.source as LeadSource) ? (p.source as LeadSource) : undefined;
+  const items = await collect((page) => listCustomers({ search: p.q, view, source, tag: p.tag || undefined, page, pageSize: 100 }, actor));
+  return [
+    {
+      name: "Customers",
+      rows: items.map((c) => ({
+        Name: c.name,
+        Phone: c.phone,
+        "Found us by": SOURCE_LABEL[c.source],
+        Ad: c.adHeadline,
+        Tags: c.tags.join(", "),
+        "First contact": formatDate(c.firstContactAt),
+        Visits: c.visits,
+        "Last visit": c.lastVisit ? formatDate(c.lastVisit) : null,
+        Spent: num(c.spent),
+        Owes: num(c.owes),
+        "Last WhatsApp message": c.lastMessageAt ? formatDateTime(c.lastMessageAt) : null,
+        Due: c.due ? `${c.due.kind === "REPLACE" ? "Replacement" : "Servicing"}${c.due.on ? ` ${formatDate(c.due.on)}` : ""}` : null,
+      })),
+    },
+  ];
+}
+
 /** The caller must have checked the `data.export` permission. */
 export async function buildExport(kind: ExportKind, params: Params, actor: SessionUser): Promise<ExportFile> {
   const sheets =
@@ -333,6 +362,8 @@ export async function buildExport(kind: ExportKind, params: Params, actor: Sessi
             ? await expensesSheets(params, actor)
             : kind === "salaries"
               ? await salariesSheets(params, actor)
-              : await stockActivitySheets(params);
+              : kind === "customers"
+                ? await customersSheets(params, actor)
+                : await stockActivitySheets(params);
   return { fileName: `${kind}-${toDateParam(new Date())}.xlsx`, body: workbook(sheets) };
 }

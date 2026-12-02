@@ -4,9 +4,10 @@ import { Suspense } from "react";
 import { CalendarClock, CheckCheck, PhoneCall, Store } from "lucide-react";
 import { requirePermissionPage } from "@/lib/auth/guards";
 import { parsePaging } from "@/lib/paging";
-import { CALLS_TABS, callsTabCounts, listEnquiries, rollOverDueReplacements, type CallsTab } from "@/lib/services/enquiries";
+import { CALLS_TABS, callsTabCounts, listDueReminders, listEnquiries, rollOverDueReplacements, type CallsTab } from "@/lib/services/enquiries";
+import { getMessageTemplates, getSettings } from "@/lib/services/settings";
 import { PageHeader } from "@/components/app/page-header";
-import { AddNumbersBox, EnquiryList } from "@/components/app/calls-manager";
+import { AddNumbersBox, EnquiryList, ReminderRound } from "@/components/app/calls-manager";
 import { OrderSearch } from "@/components/app/order-search";
 import { Pagination } from "@/components/app/pagination";
 import { cn } from "@/lib/utils";
@@ -25,7 +26,14 @@ export default async function CallsPage({ searchParams }: { searchParams: Promis
   const params = await searchParams;
   const tab: CallsTab = CALLS_TABS.includes(params.tab as CallsTab) ? (params.tab as CallsTab) : "today";
   await rollOverDueReplacements();
-  const [counts, result] = await Promise.all([callsTabCounts(user), listEnquiries({ tab, search: params.q, ...parsePaging(params) }, user)]);
+  const [counts, result, due, messages, settings] = await Promise.all([
+    callsTabCounts(user),
+    listEnquiries({ tab, search: params.q, ...parsePaging(params) }, user),
+    tab === "today" ? listDueReminders(user) : Promise.resolve([]),
+    getMessageTemplates(),
+    getSettings(),
+  ]);
+  const texts = { templates: { service: messages.templates.service, replace: messages.templates.replace }, shop: settings.businessName };
 
   const tabClass = (active: boolean) =>
     cn(
@@ -55,7 +63,9 @@ export default async function CallsPage({ searchParams }: { searchParams: Promis
         <OrderSearch placeholder="Search name, number or what they asked about..." />
       </Suspense>
 
-      <EnquiryList enquiries={result.items} emptyText={params.q ? "No one matches this search." : TABS[tab].empty} />
+      {tab === "today" ? <ReminderRound reminders={due} texts={texts} /> : null}
+
+      <EnquiryList enquiries={result.items} texts={texts} emptyText={params.q ? "No one matches this search." : TABS[tab].empty} />
       <Suspense>
         <Pagination page={result.page} pageCount={result.pageCount} total={result.total} pageSize={result.pageSize} />
       </Suspense>
