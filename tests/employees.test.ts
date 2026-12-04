@@ -185,7 +185,7 @@ describe("salary payments", () => {
 
   it("records payments, totals the current year and lists newest first", async () => {
     const year = new Date().getFullYear();
-    const a = await addSalaryPayment(salaryPaymentSchema.parse({ employeeId, amount: "12000", paidOn: `${year}-01-05`, periodMonth: `${year}-01`, paymentMethod: "UPI" }), owner);
+    const a = await addSalaryPayment(salaryPaymentSchema.parse({ employeeId, amount: "12000", paidOn: `${year}-01-05`, paymentMethod: "UPI" }), owner);
     const b = await addSalaryPayment(salaryPaymentSchema.parse({ employeeId, amount: "500.50", paidOn: `${year}-02-05`, note: "Bonus" }), owner);
     await addSalaryPayment(salaryPaymentSchema.parse({ employeeId, amount: "999", paidOn: `${year - 1}-12-31` }), owner);
     expect(a.paymentMethod).toBe("UPI");

@@ -118,7 +118,7 @@ describe("advances", () => {
     expect(list.items.find((e) => e.id === employeeId)?.advancesThisMonth).toBe("750.50");
 
     const pay = await addSalaryPayment(
-      salaryPaymentSchema.parse({ employeeId, amount: "14249.50", paidOn: toDateParam(new Date()), periodMonth: toMonthParam(), advanceDeducted: "750.50" }),
+      salaryPaymentSchema.parse({ employeeId, amount: "14249.50", paidOn: toDateParam(new Date()), advanceDeducted: "750.50" }),
       owner,
     );
     expect(pay.advanceDeducted).toBe("750.5");

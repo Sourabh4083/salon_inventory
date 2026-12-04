@@ -86,7 +86,6 @@ enum AttendanceStatus {
   PRESENT
   HALF_DAY
   HOLIDAY
-  LEAVE
   ABSENT
 }
 
@@ -113,29 +112,29 @@ model User {
   createdAt      DateTime @default(now()) @db.Timestamptz(3)
   updatedAt      DateTime @updatedAt @db.Timestamptz(3)
 
-  movements           StockMovement[]
-  auditLogs           AuditLog[]
-  createdProducts     Product[]          @relation("ProductCreatedBy")
-  updatedProducts     Product[]          @relation("ProductUpdatedBy")
-  bills               Bill[]             @relation("BillCreatedBy")
-  cancelledBills      Bill[]             @relation("BillCancelledBy")
-  createdEmployees    Employee[]         @relation("EmployeeCreatedBy")
-  updatedEmployees    Employee[]         @relation("EmployeeUpdatedBy")
-  uploadedDocuments   EmployeeDocument[] @relation("EmployeeDocumentUploadedBy")
-  salaryPayments      SalaryPayment[]    @relation("SalaryPaymentCreatedBy")
-  createdOrders       PurchaseOrder[]    @relation("OrderCreatedBy")
-  closedOrders        PurchaseOrder[]    @relation("OrderClosedBy")
-  editedBills         Bill[]             @relation("BillEditedBy")
-  advances            EmployeeAdvance[]  @relation("AdvanceCreatedBy")
-  expenses            Expense[]          @relation("ExpenseCreatedBy")
-  cashDeposits        CashDeposit[]      @relation("CashDepositCreatedBy")
-  ownerWithdrawals    OwnerWithdrawal[]  @relation("OwnerWithdrawalCreatedBy")
-  billPayments        BillPayment[]      @relation("BillPaymentCreatedBy")
-  enquiries           Enquiry[]          @relation("EnquiryCreatedBy")
-  enquiryCalls        EnquiryCall[]      @relation("EnquiryCallBy")
-  attendanceMarked    Attendance[]       @relation("AttendanceMarkedBy")
-  holidayWeeksDecided HolidayWeek[]      @relation("HolidayWeekDecidedBy")
-  openBills           OpenBill[]         @relation("OpenBillCreatedBy")
+  movements         StockMovement[]
+  auditLogs         AuditLog[]
+  createdProducts   Product[]          @relation("ProductCreatedBy")
+  updatedProducts   Product[]          @relation("ProductUpdatedBy")
+  bills             Bill[]             @relation("BillCreatedBy")
+  cancelledBills    Bill[]             @relation("BillCancelledBy")
+  createdEmployees  Employee[]         @relation("EmployeeCreatedBy")
+  updatedEmployees  Employee[]         @relation("EmployeeUpdatedBy")
+  uploadedDocuments EmployeeDocument[] @relation("EmployeeDocumentUploadedBy")
+  salaryPayments    SalaryPayment[]    @relation("SalaryPaymentCreatedBy")
+  createdOrders     PurchaseOrder[]    @relation("OrderCreatedBy")
+  closedOrders      PurchaseOrder[]    @relation("OrderClosedBy")
+  editedBills       Bill[]             @relation("BillEditedBy")
+  advances          EmployeeAdvance[]  @relation("AdvanceCreatedBy")
+  expenses          Expense[]          @relation("ExpenseCreatedBy")
+  cashDeposits      CashDeposit[]      @relation("CashDepositCreatedBy")
+  ownerWithdrawals  OwnerWithdrawal[]  @relation("OwnerWithdrawalCreatedBy")
+  billPayments      BillPayment[]      @relation("BillPaymentCreatedBy")
+  enquiries         Enquiry[]          @relation("EnquiryCreatedBy")
+  enquiryCalls      EnquiryCall[]      @relation("EnquiryCallBy")
+  attendanceMarked  Attendance[]       @relation("AttendanceMarkedBy")
+  shopClosedDays    ShopClosedDay[]    @relation("ShopClosedDayMarkedBy")
+  openBills         OpenBill[]         @relation("OpenBillCreatedBy")
 
   @@index([role, isActive])
 }
@@ -451,15 +450,14 @@ model Employee {
   createdById   String?
   updatedById   String?
 
-  createdBy    User?              @relation("EmployeeCreatedBy", fields: [createdById], references: [id])
-  updatedBy    User?              @relation("EmployeeUpdatedBy", fields: [updatedById], references: [id])
-  documents    EmployeeDocument[]
-  payments     SalaryPayment[]
-  advances     EmployeeAdvance[]
-  attendance   Attendance[]
-  holidayWeeks HolidayWeek[]
-  openBills    OpenBill[]         @relation("OpenBillEmployees")
-  bills        Bill[]             @relation("BillEmployees")
+  createdBy  User?              @relation("EmployeeCreatedBy", fields: [createdById], references: [id])
+  updatedBy  User?              @relation("EmployeeUpdatedBy", fields: [updatedById], references: [id])
+  documents  EmployeeDocument[]
+  payments   SalaryPayment[]
+  advances   EmployeeAdvance[]
+  attendance Attendance[]
+  openBills  OpenBill[]         @relation("OpenBillEmployees")
+  bills      Bill[]             @relation("BillEmployees")
 
   @@index([isActive, name])
 }
@@ -606,53 +604,34 @@ model EnquiryCall {
 
 /// One employee's attendance on one day. A day with no row is "not marked".
 model Attendance {
-  id             String           @id @default(cuid())
-  employeeId     String
+  id         String           @id @default(cuid())
+  employeeId String
   /// Midnight of the day in the salon's zone.
-  date           DateTime         @db.Timestamptz(3)
-  status         AttendanceStatus
-  /// LEAVE only: the owner decides whether it is paid. null = not decided yet (cut until then).
-  leavePaid      Boolean?
-  note           String?
-  markedById     String
-  /// HOLIDAY only: a second Holiday in a week, using up a saved Holiday from an earlier week.
-  savedHolidayId String?          @unique
-  createdAt      DateTime         @default(now()) @db.Timestamptz(3)
-  updatedAt      DateTime         @updatedAt @db.Timestamptz(3)
+  date       DateTime         @db.Timestamptz(3)
+  status     AttendanceStatus
+  note       String?
+  markedById String
+  createdAt  DateTime         @default(now()) @db.Timestamptz(3)
+  updatedAt  DateTime         @updatedAt @db.Timestamptz(3)
 
-  employee     Employee     @relation(fields: [employeeId], references: [id], onDelete: Cascade)
-  markedBy     User         @relation("AttendanceMarkedBy", fields: [markedById], references: [id])
-  savedHoliday HolidayWeek? @relation(fields: [savedHolidayId], references: [id], onDelete: SetNull)
+  employee Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  markedBy User     @relation("AttendanceMarkedBy", fields: [markedById], references: [id])
 
   @@unique([employeeId, date])
   @@index([date])
 }
 
-enum HolidayWeekChoice {
-  /// One extra day's pay, in the month the week's Sunday falls in.
-  PAY
-  /// A Holiday to take in a later week (within 3 months).
-  SAVE
-}
+/// A day the whole salon was closed (e.g. Diwali): paid for everyone, uses nobody's Holiday,
+/// and nobody is marked on it.
+model ShopClosedDay {
+  id         String   @id @default(cuid())
+  /// Midnight of the day in the salon's zone.
+  date       DateTime @unique @db.Timestamptz(3)
+  note       String?
+  markedById String
+  createdAt  DateTime @default(now()) @db.Timestamptz(3)
 
-/// A Monday–Sunday week an employee worked without a Holiday, and what the owner chose for it.
-/// Weeks nobody decided on have no row.
-model HolidayWeek {
-  id          String            @id @default(cuid())
-  employeeId  String
-  /// Monday midnight in the salon's zone.
-  weekStart   DateTime          @db.Timestamptz(3)
-  choice      HolidayWeekChoice
-  decidedById String
-  createdAt   DateTime          @default(now()) @db.Timestamptz(3)
-  updatedAt   DateTime          @updatedAt @db.Timestamptz(3)
-
-  employee  Employee    @relation(fields: [employeeId], references: [id], onDelete: Cascade)
-  decidedBy User        @relation("HolidayWeekDecidedBy", fields: [decidedById], references: [id])
-  /// SAVE only: the Holiday that used it.
-  usedBy    Attendance?
-
-  @@unique([employeeId, weekStart])
+  markedBy User @relation("ShopClosedDayMarkedBy", fields: [markedById], references: [id])
 }
 
 /// Cash the owner carried from the drawer to the bank: Cash goes down and Bank goes up

@@ -9,7 +9,7 @@ import { zonedDate, zonedParts } from "@/lib/timezone";
 import { toMonthParam } from "@/lib/dates";
 import { can } from "@/lib/permissions";
 import { advanceTotalsForMonth } from "@/lib/services/advances";
-import { attendanceSummaries } from "@/lib/services/attendance";
+import { assertMonthReadyForSalary, attendanceSummaries, daysInMonth } from "@/lib/services/attendance";
 import { EMPLOYEE_DOC_MAX_BYTES, EMPLOYEE_DOC_MAX_COUNT, EMPLOYEE_DOC_MIME, PAGE_SIZE } from "@/lib/constants";
 import type { SessionUser } from "@/lib/auth/session";
 import type { z } from "zod";
@@ -86,10 +86,14 @@ export type EmployeeBasicDTO = {
 
 export type EmployeeListItem = EmployeeDTO & {
   advancesThisMonth: string;
-  /** This month's attendance pay cut so far (absent days, unpaid leave, half days). */
+  /** Salary for the days with the shop this month (less than the monthly salary if they joined or left mid-month). */
+  salaryThisMonth: string | null;
+  daysWithShopThisMonth: number;
+  daysThisMonth: number;
+  /** This month's attendance pay cut so far (Absent days the Holidays left don't cover, half days). */
   cutDaysThisMonth: number;
   absenceCutThisMonth: string;
-  /** Extra pay this month for weeks worked without a Holiday. */
+  /** Extra pay for Holidays worked (only once the month is over, so 0 for the month still running). */
   holidayExtraThisMonth: string;
 };
 
@@ -213,6 +217,9 @@ export async function listEmployees(
     items: rows.map((r) => ({
       ...toEmployeeDTO(r),
       advancesThisMonth: advances.get(r.id) ?? "0.00",
+      salaryThisMonth: cuts.get(r.id)?.salaryForMonth ?? r.monthlySalary?.toString() ?? null,
+      daysWithShopThisMonth: cuts.get(r.id)?.daysWithShop ?? daysInMonth(toMonthParam()),
+      daysThisMonth: daysInMonth(toMonthParam()),
       cutDaysThisMonth: cuts.get(r.id)?.cutDays ?? 0,
       absenceCutThisMonth: cuts.get(r.id)?.deduction ?? "0.00",
       holidayExtraThisMonth: cuts.get(r.id)?.extraPay ?? "0.00",
@@ -443,6 +450,8 @@ export async function addSalaryPayment(input: SalaryPaymentInput, actor: Session
   const created = await prisma.$transaction(async (tx) => {
     const employee = await tx.employee.findUnique({ where: { id: input.employeeId }, select: { name: true } });
     if (!employee) throw new AppError("Employee not found.", "NOT_FOUND");
+    // A month's salary is paid once the month is over and every day of it is marked.
+    if (input.periodMonth) await assertMonthReadyForSalary(tx, input.employeeId, input.periodMonth);
     const payment = await tx.salaryPayment.create({
       data: {
         employeeId: input.employeeId,
@@ -462,7 +471,7 @@ export async function addSalaryPayment(input: SalaryPaymentInput, actor: Session
       action: "SALARY_PAYMENT_RECORDED",
       entityType: "Employee",
       entityId: input.employeeId,
-      summary: `Paid salary ${input.amount} to "${employee.name}"${input.periodMonth ? ` for ${input.periodMonth}` : ""}${input.advanceDeducted ? ` after deducting advances ${input.advanceDeducted}` : ""}${input.absenceDeducted ? ` and ${input.absenceDeducted} for absent days` : ""}${input.holidayExtraPaid ? `, plus ${input.holidayExtraPaid} for weeks worked without a Holiday` : ""} (${input.paymentMethod})`,
+      summary: `Paid salary ${input.amount} to "${employee.name}"${input.periodMonth ? ` for ${input.periodMonth}` : ""}${input.advanceDeducted ? ` after deducting advances ${input.advanceDeducted}` : ""}${input.absenceDeducted ? ` and ${input.absenceDeducted} for days off` : ""}${input.holidayExtraPaid ? `, plus ${input.holidayExtraPaid} for Holidays worked` : ""} (${input.paymentMethod})`,
       metadata: { paymentId: payment.id, amount: input.amount, periodMonth: input.periodMonth, advanceDeducted: input.advanceDeducted, absenceDeducted: input.absenceDeducted, holidayExtraPaid: input.holidayExtraPaid },
       actorId: actor.id,
     });

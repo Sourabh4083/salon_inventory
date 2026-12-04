@@ -649,7 +649,7 @@ export type CallLogData = z.output<typeof callLogSchema>;
 
 // ---- Attendance ----
 
-export const ATTENDANCE_STATUSES = ["PRESENT", "ABSENT", "HALF_DAY", "HOLIDAY", "LEAVE"] as const;
+export const ATTENDANCE_STATUSES = ["PRESENT", "HOLIDAY", "ABSENT", "HALF_DAY"] as const;
 
 export const attendanceMarkSchema = z.object({
   employeeId: z.string().min(1),
