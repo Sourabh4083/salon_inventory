@@ -98,8 +98,9 @@ ledger, money is handled in integer paise, and all permissions are enforced on t
   reminder. Editing or cancelling a bill updates its reminders.
 - **Employees**: staff records, masked Aadhaar number, document uploads (JPG, PNG, WebP or PDF up to
   4 MB, stored in PostgreSQL), monthly salary, salary payment log and cash advances.
-- **Attendance**: Present, Absent, Half day, Holiday and Leave per day, a Mark all present button, and a
-  month summary with the pay cut it produces.
+- **Attendance**: a day list (Present, Holiday, Absent; Half day under More) with an All present
+  button, a month grid to check and fix any day, a list of days nobody marked, Shop closed days
+  (owner), and month totals with the pay cut and extra pay they produce.
 - **Sales Reports** (owner): pick Today, Yesterday, 7 days, 30 days, This month or custom dates. Four
   clickable cards open their own view:
   - **Sales**: products sold, services done, discounts, sales by day and money received.
@@ -147,7 +148,7 @@ ledger, money is handled in integer paise, and all permissions are enforced on t
 | See, total or remove employee advances | ✓ | – |
 | Calls (leads) | ✓ | ✓ |
 | Mark attendance, see attendance days | ✓ | ✓ |
-| Decide whether a leave is paid, see pay cut amounts | ✓ | – |
+| Mark a Shop closed day, change a month after its salary is paid, see pay amounts | ✓ | – |
 | Employee names, designation, phone and joining date | ✓ | ✓ |
 | Salaries, personal details, documents, salary payments | ✓ | – |
 | Sales Reports, Cash vs Bank, cash deposits, owner withdrawals, Excel export | ✓ | – |
@@ -381,10 +382,21 @@ dashboard counts.
 
 ### Attendance and pay cuts
 
-- One day's pay is the monthly salary divided by the days in that month.
-- Absent days and unpaid leave are cut in full, a half day by half. One holiday per Monday-to-Sunday
-  week is not cut. A leave is cut until the owner marks it paid. Unmarked days are not cut.
-- The manager can edit the last 7 days; holidays and leave can be entered up to 60 days ahead.
+- One day's pay is the monthly salary divided by the days in that month. Someone who joined or left
+  during the month is paid only for the days they were with the shop.
+- 4 paid Holidays every month, taken on any day. Someone who joined or left mid-month gets 1 for each
+  full week (7 days) with the shop, at most 4: 6 days earn none. No more Holidays can be marked once
+  they are used; Holidays taken beyond what was earned (e.g. by someone who then left early) are cut.
+- Sunday is the shop's busiest day, so a Sunday off counts double: a Holiday on a Sunday uses 2 Holidays,
+  an Absent Sunday uses 2 of the Holidays left or else cuts 2 days' pay, and a Half day on a Sunday cuts
+  a full day. A Sunday Holiday can't be marked with only 1 Holiday left (mark Absent instead).
+  Both numbers are settings in `src/lib/attendance-rules.ts`.
+- Absent days use the Holidays still left first and are cut only after that. Holidays still left when
+  the month ends are paid extra, one day's pay each ("Holidays worked"). A half day cuts half a day.
+- A Shop closed day (e.g. Diwali) is paid for everyone and uses nobody's Holiday.
+- A month's salary can be saved only after the month is over and every day of it is marked.
+  After that, only the owner can change that month; the employee page shows any amount still due.
+- The manager can edit the last 7 days; a Holiday can be entered up to 60 days ahead.
 
 ### Dates and times
 

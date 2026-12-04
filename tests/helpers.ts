@@ -10,6 +10,7 @@ export async function resetDatabase() {
   await prisma.enquiry.deleteMany();
   await prisma.salaryPayment.deleteMany();
   await prisma.attendance.deleteMany();
+  await prisma.shopClosedDay.deleteMany();
   await prisma.employeeAdvance.deleteMany();
   await prisma.expense.deleteMany();
   await prisma.cashDeposit.deleteMany();

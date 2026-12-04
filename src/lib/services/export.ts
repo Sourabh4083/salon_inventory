@@ -253,25 +253,33 @@ async function salariesSheets(p: Params, actor: SessionUser): Promise<Sheet[]> {
       rows: employees
         .filter((e) => e.isActive || advanceBy.has(e.id) || paidBy.has(e.id))
         .map((e) => {
-          const salary = toPaise(e.monthlySalary);
-          const taken = advanceBy.get(e.id) ?? 0;
           const att = attendanceBy.get(e.id);
+          // Someone who joined or left mid-month is due only the salary for the days with the shop.
+          const salary = toPaise(att?.salaryForMonth ?? e.monthlySalary);
+          const taken = advanceBy.get(e.id) ?? 0;
           const cut = toPaise(att?.deduction);
+          const extra = toPaise(att?.extraPay);
           return {
             Employee: e.name,
             Designation: e.designation,
             "Monthly salary": e.monthlySalary ? Number(e.monthlySalary) : null,
+            "Days with the shop": att ? `${att.daysWithShop} of ${att.daysInMonth}` : null,
+            "Salary for those days": e.monthlySalary ? Number(fromPaise(salary)) : null,
             Present: att ? att.present : null,
+            "Holidays allowed": att ? att.holidaysAllowed : null,
+            "Holidays used (Sunday = 2)": att ? att.holidaysUsed : null,
             Absent: att ? att.absent : null,
+            "Sundays off (count double)": att ? att.sundaysOff : null,
+            "Absent days paid from Holidays left": att ? att.absentCovered : null,
             "Half days": att ? att.halfDay : null,
-            Holidays: att ? att.holiday : null,
-            "Paid leave": att ? att.leavePaid : null,
-            "Unpaid leave": att ? att.leaveUnpaid + att.leavePending : null,
+            "Shop closed days": att ? att.closedDays : null,
             "Not marked": att ? att.notMarked : null,
             "Days cut": att ? att.cutDays : null,
             "Pay cut for days off": Number(fromPaise(cut)),
             "Advances taken": Number(fromPaise(taken)),
-            "To pay (salary − cut − advances)": e.monthlySalary ? Number(fromPaise(salary - cut - taken)) : null,
+            "Holidays worked (paid extra)": att ? att.extraDays : null,
+            "Extra for Holidays worked": Number(fromPaise(extra)),
+            "To pay (salary for days with the shop − cut − advances + extra)": e.monthlySalary ? Number(fromPaise(salary - cut - taken + extra)) : null,
             "Salary paid": Number(fromPaise(paidBy.get(e.id) ?? 0)),
             Status: e.isActive ? "Working" : "Left",
           };
@@ -289,6 +297,7 @@ async function salariesSheets(p: Params, actor: SessionUser): Promise<Sheet[]> {
         "For month": s.periodMonth,
         "Cut for days off": s.absenceDeducted ? Number(s.absenceDeducted) : null,
         "Advances deducted": s.advanceDeducted ? Number(s.advanceDeducted) : null,
+        "Extra for Holidays worked": s.holidayExtraPaid ? Number(s.holidayExtraPaid) : null,
         "Amount paid": Number(s.amount),
         Method: s.paymentMethod,
         Note: s.note,

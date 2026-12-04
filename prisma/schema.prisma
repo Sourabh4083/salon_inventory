@@ -86,7 +86,6 @@ enum AttendanceStatus {
   PRESENT
   HALF_DAY
   HOLIDAY
-  LEAVE
   ABSENT
 }
 
@@ -134,19 +133,20 @@ model User {
   enquiries         Enquiry[]          @relation("EnquiryCreatedBy")
   enquiryCalls      EnquiryCall[]      @relation("EnquiryCallBy")
   attendanceMarked  Attendance[]       @relation("AttendanceMarkedBy")
+  shopClosedDays    ShopClosedDay[]    @relation("ShopClosedDayMarkedBy")
   openBills         OpenBill[]         @relation("OpenBillCreatedBy")
 
   @@index([role, isActive])
 }
 
 model Category {
-  id        String    @id @default(cuid())
-  name      String    @unique
-  sortOrder Int       @default(0)
-  createdAt DateTime  @default(now()) @db.Timestamptz(3)
+  id           String    @id @default(cuid())
+  name         String    @unique
+  sortOrder    Int       @default(0)
+  createdAt    DateTime  @default(now()) @db.Timestamptz(3)
   /// Products here (e.g. wigs) bring the customer back for servicing and replacement; selling one adds them to Calls.
-  needsService Boolean @default(false)
-  products  Product[]
+  needsService Boolean   @default(false)
+  products     Product[]
 }
 
 model Product {
@@ -481,19 +481,21 @@ model EmployeeDocument {
 }
 
 model SalaryPayment {
-  id              String        @id @default(cuid())
-  employeeId      String
-  amount          Decimal       @db.Decimal(12, 2)
-  paidOn          DateTime      @db.Timestamptz(3)
-  periodMonth     String? // "2026-09": which month's salary this covers
+  id               String        @id @default(cuid())
+  employeeId       String
+  amount           Decimal       @db.Decimal(12, 2)
+  paidOn           DateTime      @db.Timestamptz(3)
+  periodMonth      String? // "2026-09": which month's salary this covers
   // Advances taken that month and subtracted from the salary; `amount` is what was actually paid.
-  advanceDeducted Decimal?      @db.Decimal(12, 2)
+  advanceDeducted  Decimal?      @db.Decimal(12, 2)
   // Pay cut for absent days, unpaid leave and half days in that month.
-  absenceDeducted Decimal?      @db.Decimal(12, 2)
-  paymentMethod   PaymentMethod @default(CASH)
-  note            String?
-  createdById     String
-  createdAt       DateTime      @default(now()) @db.Timestamptz(3)
+  absenceDeducted  Decimal?      @db.Decimal(12, 2)
+  // Extra pay for weeks worked without a Holiday that the owner chose to pay.
+  holidayExtraPaid Decimal?      @db.Decimal(12, 2)
+  paymentMethod    PaymentMethod @default(CASH)
+  note             String?
+  createdById      String
+  createdAt        DateTime      @default(now()) @db.Timestamptz(3)
 
   employee  Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
   createdBy User     @relation("SalaryPaymentCreatedBy", fields: [createdById], references: [id])
@@ -607,8 +609,6 @@ model Attendance {
   /// Midnight of the day in the salon's zone.
   date       DateTime         @db.Timestamptz(3)
   status     AttendanceStatus
-  /// LEAVE only: the owner decides whether it is paid. null = not decided yet (cut until then).
-  leavePaid  Boolean?
   note       String?
   markedById String
   createdAt  DateTime         @default(now()) @db.Timestamptz(3)
@@ -619,6 +619,19 @@ model Attendance {
 
   @@unique([employeeId, date])
   @@index([date])
+}
+
+/// A day the whole salon was closed (e.g. Diwali): paid for everyone, uses nobody's Holiday,
+/// and nobody is marked on it.
+model ShopClosedDay {
+  id         String   @id @default(cuid())
+  /// Midnight of the day in the salon's zone.
+  date       DateTime @unique @db.Timestamptz(3)
+  note       String?
+  markedById String
+  createdAt  DateTime @default(now()) @db.Timestamptz(3)
+
+  markedBy User @relation("ShopClosedDayMarkedBy", fields: [markedById], references: [id])
 }
 
 /// Cash the owner carried from the drawer to the bank: Cash goes down and Bank goes up

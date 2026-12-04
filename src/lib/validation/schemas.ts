@@ -453,6 +453,8 @@ export const salaryPaymentSchema = z.object({
   advanceDeducted: moneyInput,
   /** Pay cut for absent days / unpaid leave that month, subtracted from this payment. */
   absenceDeducted: moneyInput,
+  /** Extra pay for weeks worked without a Holiday that the owner chose to pay. */
+  holidayExtraPaid: moneyInput,
 });
 export type SalaryPaymentInput = z.input<typeof salaryPaymentSchema>;
 
@@ -647,7 +649,7 @@ export type CallLogData = z.output<typeof callLogSchema>;
 
 // ---- Attendance ----
 
-export const ATTENDANCE_STATUSES = ["PRESENT", "ABSENT", "HALF_DAY", "HOLIDAY", "LEAVE"] as const;
+export const ATTENDANCE_STATUSES = ["PRESENT", "HOLIDAY", "ABSENT", "HALF_DAY"] as const;
 
 export const attendanceMarkSchema = z.object({
   employeeId: z.string().min(1),
