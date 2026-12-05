@@ -37,32 +37,32 @@ function employee(overrides: Record<string, unknown> = {}) {
   return createEmployee(employeeSchema.parse({ name: "Sunita", monthlySalary: "15000", joinedAt: "2025-01-01", ...overrides }), owner);
 }
 
-async function mark(employeeId: string, day: number, status: AttendanceStatus, leavePaid: boolean | null = null) {
-  await prisma.attendance.create({ data: { employeeId, date: june(day), status, leavePaid, markedById: owner.id } });
+async function mark(employeeId: string, day: number, status: AttendanceStatus) {
+  await prisma.attendance.create({ data: { employeeId, date: june(day), status, markedById: owner.id } });
 }
 
 describe("staff pay for a period", () => {
-  it("counts one day's pay for each day, a whole month as the whole salary", async () => {
+  it("counts one day's pay for each day; a whole month is the salary plus the Holidays not taken", async () => {
     const e = await employee();
     expect(daysInMonth(MONTH)).toBe(30);
-    expect(await staffPayForRange(juneRange(10, 10))).toEqual({ total: "500.00", staff: [{ employeeId: e.id, name: "Sunita", days: 1, cutDays: 0, amount: "500.00" }] });
+    expect(await staffPayForRange(juneRange(10, 10))).toEqual({ total: "500.00", staff: [{ employeeId: e.id, name: "Sunita", days: 1, cutDays: 0, holidaysWorked: 0, amount: "500.00" }] });
+    // 4 Holidays a month; none taken → 4 Holidays worked, paid on the last day.
+    expect((await staffPayForRange(monthRange(MONTH))).total).toBe("17000.00");
+    for (const d of [1, 2, 3, 4]) await mark(e.id, d, "HOLIDAY"); // Monday to Thursday
     expect((await staffPayForRange(monthRange(MONTH))).total).toBe("15000.00");
   });
 
-  it("cuts absent days, unpaid and undecided leave, and half of a half day", async () => {
+  it("cuts absent days and half of a half day, on the day", async () => {
     const e = await employee();
     await mark(e.id, 1, "PRESENT");
     await mark(e.id, 2, "ABSENT");
     await mark(e.id, 3, "HALF_DAY");
     await mark(e.id, 4, "HOLIDAY");
-    await mark(e.id, 5, "LEAVE", null);
-    await mark(e.id, 6, "LEAVE", false);
-    await mark(e.id, 7, "LEAVE", true);
-    // Day 8 is not marked and is not cut.
+    // Days 5 to 8 are not marked and are not cut.
     const pay = await staffPayForRange(juneRange(1, 8));
-    // 8 days less 3.5 cut = 4.5 days at 500.
-    expect(pay.staff[0]).toMatchObject({ days: 8, cutDays: 3.5, amount: "2250.00" });
-    expect(pay.total).toBe("2250.00");
+    // 8 days less 1.5 cut = 6.5 days at 500.
+    expect(pay.staff[0]).toMatchObject({ days: 8, cutDays: 1.5, amount: "3250.00" });
+    expect(pay.total).toBe("3250.00");
   });
 
   it("starts at the joining day, stops at the leaving day and skips people with no salary", async () => {
@@ -72,19 +72,21 @@ describe("staff pay for a period", () => {
     await employee({ name: "No Salary", monthlySalary: "" });
 
     const pay = await staffPayForRange(monthRange(MONTH));
+    // Joined 21 June: 10 days = 1 full week → 1 Holiday, not taken: worked.
+    // Left 5 June: 5 days, no full week → no Holiday.
     expect(pay.staff).toEqual([
-      { employeeId: joined.id, name: "Joined", days: 10, cutDays: 0, amount: "5000.00" },
-      { employeeId: left.id, name: "Left", days: 5, cutDays: 0, amount: "2500.00" },
+      { employeeId: joined.id, name: "Joined", days: 10, cutDays: 0, holidaysWorked: 1, amount: "5500.00" },
+      { employeeId: left.id, name: "Left", days: 5, cutDays: 0, holidaysWorked: 0, amount: "2500.00" },
     ]);
-    expect(pay.total).toBe("7500.00");
+    expect(pay.total).toBe("8000.00");
     expect((await staffPayForRange(juneRange(6, 20))).staff).toEqual([]);
   });
 
   it("divides each month by its own length and leaves out days still to come", async () => {
     await employee();
-    // 30 June (15000 / 30) + 1 July (15000 / 31)
+    // 30 June (15000 / 30) + June's 4 Holidays not taken, settled on 30 June + 1 July (15000 / 31)
     const pay = await staffPayForRange({ from: june(30), to: endOfDay(zonedDate(2026, 7, 1)) });
-    expect(pay.total).toBe(fromPaise(50000 + Math.round(1500000 / 31)));
+    expect(pay.total).toBe(fromPaise(50000 + 4 * 50000 + Math.round(1500000 / 31)));
 
     const today = startOfDay(new Date());
     const upToToday = await staffPayForRange({ from: today, to: endOfDay(today) });

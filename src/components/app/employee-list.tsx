@@ -59,13 +59,19 @@ export function EmployeeList({ employees, currencySymbol, query, status }: { emp
                 <span className="text-muted-foreground">{e.joinedAt ? `Joined ${formatDate(e.joinedAt)}` : "Joining date not set"}</span>
                 <span className="text-right">
                   <span className="block font-semibold tabular-nums">{formatMoney(e.monthlySalary, currencySymbol)}<span className="text-xs font-normal text-muted-foreground">/mo</span></span>
+                  {partMonth(e) ? (
+                    <span className="block text-xs text-muted-foreground tabular-nums">
+                      {e.daysWithShopThisMonth} of {e.daysThisMonth} days this month = {formatMoney(e.salaryThisMonth, currencySymbol)}
+                    </span>
+                  ) : null}
                   {toPaise(e.absenceCutThisMonth) > 0 ? (
                     <span className="block text-xs text-destructive tabular-nums">
                       − {formatMoney(e.absenceCutThisMonth, currencySymbol)} for {e.cutDaysThisMonth} day{e.cutDaysThisMonth === 1 ? "" : "s"} off
                     </span>
                   ) : null}
                   {toPaise(e.advancesThisMonth) > 0 ? <span className="block text-xs text-amber-700 tabular-nums dark:text-amber-300">Took {formatMoney(e.advancesThisMonth, currencySymbol)} this month</span> : null}
-                  {e.monthlySalary && (toPaise(e.absenceCutThisMonth) > 0 || toPaise(e.advancesThisMonth) > 0) ? (
+                  {toPaise(e.holidayExtraThisMonth) > 0 ? <span className="block text-xs text-emerald-700 tabular-nums dark:text-emerald-300">+ {formatMoney(e.holidayExtraThisMonth, currencySymbol)} for Holidays worked</span> : null}
+                  {e.monthlySalary && (partMonth(e) || toPaise(e.absenceCutThisMonth) > 0 || toPaise(e.advancesThisMonth) > 0 || toPaise(e.holidayExtraThisMonth) > 0) ? (
                     <span className="block text-xs font-medium tabular-nums">To pay {formatMoney(toPay(e), currencySymbol)}</span>
                   ) : null}
                 </span>
@@ -106,7 +112,14 @@ export function EmployeeList({ employees, currencySymbol, query, status }: { emp
                   <TableCell className="text-sm">{e.designation ?? "—"}</TableCell>
                   <TableCell className="text-sm tabular-nums">{e.phone ?? "—"}</TableCell>
                   <TableCell className="text-sm whitespace-nowrap">{e.joinedAt ? formatDate(e.joinedAt) : "—"}</TableCell>
-                  <TableCell className="text-right font-medium tabular-nums">{formatMoney(e.monthlySalary, currencySymbol)}</TableCell>
+                  <TableCell className="text-right font-medium tabular-nums">
+                    {formatMoney(e.monthlySalary, currencySymbol)}
+                    {partMonth(e) ? (
+                      <span className="block text-xs font-normal text-muted-foreground">
+                        {e.daysWithShopThisMonth} of {e.daysThisMonth} days = {formatMoney(e.salaryThisMonth, currencySymbol)}
+                      </span>
+                    ) : null}
+                  </TableCell>
                   <TableCell className="text-right tabular-nums">
                     {toPaise(e.absenceCutThisMonth) > 0 ? (
                       <span className="text-destructive">
@@ -144,9 +157,14 @@ export function EmployeeList({ employees, currencySymbol, query, status }: { emp
   );
 }
 
-/** Salary − attendance cut − advances, for this month so far. */
+/** Joined or left during this month: only part of the salary is due. */
+function partMonth(e: EmployeeListItem) {
+  return Boolean(e.monthlySalary) && e.daysWithShopThisMonth < e.daysThisMonth;
+}
+
+/** Salary for the days with the shop − attendance cut − advances + extra for Holidays worked, for this month so far. */
 function toPay(e: EmployeeListItem) {
-  return fromPaise(toPaise(e.monthlySalary) - toPaise(e.absenceCutThisMonth) - toPaise(e.advancesThisMonth));
+  return fromPaise(toPaise(e.salaryThisMonth ?? e.monthlySalary) - toPaise(e.absenceCutThisMonth) - toPaise(e.advancesThisMonth) + toPaise(e.holidayExtraThisMonth));
 }
 
 /** The manager's list: names only, each opening the page where advances are noted. */

@@ -1,16 +1,19 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useId, useState, useTransition } from "react";
 import { toast } from "sonner";
 import { Banknote, LoaderCircle, Plus, Trash2 } from "lucide-react";
 import { addSalaryPaymentAction, deleteSalaryPaymentAction } from "@/app/actions/employees";
 import { advanceTotalAction } from "@/app/actions/advances";
 import { absenceCutAction } from "@/app/actions/attendance";
+import type { AttendanceSummary, MonthPayChanges } from "@/lib/services/attendance";
 import type { EmployeeDTO, SalaryPaymentDTO } from "@/lib/services/employees";
 import { formatMonth, isMonthParam, toDateParam, toMonthParam } from "@/lib/dates";
 import { formatDate, formatMoney } from "@/lib/format";
 import { zonedParts } from "@/lib/timezone";
 import { fromPaise, toPaise, trimMoney } from "@/lib/money";
+import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -40,6 +43,7 @@ export function SalaryPayments({
   month,
   advances,
   absence,
+  paidForMonth,
   currencySymbol,
 }: {
   employee: EmployeeDTO;
@@ -50,8 +54,10 @@ export function SalaryPayments({
   month: string;
   /** Advances taken in that month. */
   advances: string;
-  /** That month's attendance pay cut. */
-  absence: { cutDays: number; deduction: string };
+  /** That month's attendance: salary for the days with the shop, pay cut, and extra pay for Holidays worked. */
+  absence: Pick<AttendanceSummary, "cutDays" | "deduction" | "extraDays" | "extraPay" | "salaryForMonth" | "daysWithShop" | "daysInMonth" | "monthOver" | "holidaysAllowed" | "holidaysUsed">;
+  /** Already paid for that month (amount + advances taken off it); null = nothing paid yet. */
+  paidForMonth: string | null;
   currencySymbol: string;
 }) {
   const id = useId();
@@ -73,13 +79,23 @@ export function SalaryPayments({
     });
   };
 
-  const toPay = employee.monthlySalary ? fromPaise(toPaise(employee.monthlySalary) - toPaise(absence.deduction) - toPaise(advances)) : null;
+  // Someone who joined or left this month is due only the salary for the days with the shop.
+  const base = absence.salaryForMonth ?? employee.monthlySalary;
+  const partMonth = absence.salaryForMonth !== null && absence.daysWithShop < absence.daysInMonth;
+  const toPay = base ? fromPaise(toPaise(base) - toPaise(absence.deduction) - toPaise(advances) + toPaise(absence.extraPay)) : null;
   const inMonth = month === toMonthParam() ? "this month" : `in ${formatMonth(month)}`;
+  // Salary already paid, then the owner changed that month's attendance: show what is still due (or paid too much).
+  const due = paidForMonth !== null && base ? toPaise(base) - toPaise(absence.deduction) + toPaise(absence.extraPay) - toPaise(paidForMonth) : 0;
   const tiles = [
     { label: "Monthly salary", value: formatMoney(employee.monthlySalary, currencySymbol) },
+    ...(partMonth ? [{ label: `For ${absence.daysWithShop} of ${absence.daysInMonth} days with the shop`, value: formatMoney(absence.salaryForMonth, currencySymbol) }] : []),
     { label: `Cut for ${absence.cutDays} day${absence.cutDays === 1 ? "" : "s"} off ${inMonth}`, value: `− ${formatMoney(absence.deduction, currencySymbol)}` },
     { label: `Advances ${inMonth}`, value: `− ${formatMoney(advances, currencySymbol)}` },
-    { label: month === toMonthParam() ? "To pay this month" : `To pay for ${formatMonth(month)}`, value: formatMoney(toPay, currencySymbol) },
+    {
+      label: absence.monthOver ? `Extra for ${absence.extraDays} Holiday${absence.extraDays === 1 ? "" : "s"} worked` : `Holidays ${inMonth}: ${absence.holidaysUsed} of ${absence.holidaysAllowed} used`,
+      value: absence.monthOver ? `+ ${formatMoney(absence.extraPay, currencySymbol)}` : "Paid after month end",
+    },
+    { label: month === toMonthParam() ? "To pay this month (so far)" : `To pay for ${formatMonth(month)}`, value: formatMoney(toPay, currencySymbol) },
     { label: `Paid in ${zonedParts(new Date()).year}`, value: formatMoney(paidThisYear, currencySymbol) },
     { label: "Last paid", value: lastPaidOn ? formatDate(lastPaidOn) : "—" },
   ];
@@ -94,6 +110,19 @@ export function SalaryPayments({
           <Plus /> Record payment
         </Button>
       </div>
+
+      {due !== 0 ? (
+        <p
+          role="status"
+          className={cn(
+            "rounded-lg border px-3 py-2 text-sm font-medium",
+            due > 0 ? "border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200" : "border-sky-300 bg-sky-50 text-sky-900 dark:border-sky-500/30 dark:bg-sky-500/10 dark:text-sky-200",
+          )}
+        >
+          Salary for {formatMonth(month)} is already paid, but the attendance changed since:{" "}
+          {due > 0 ? `${formatMoney(fromPaise(due), currencySymbol)} more due.` : `${formatMoney(fromPaise(-due), currencySymbol)} paid too much.`}
+        </p>
+      ) : null}
 
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 sm:gap-3">
         {tiles.map((t) => (
@@ -117,6 +146,7 @@ export function SalaryPayments({
                   Paid {formatDate(p.paidOn)} · by {p.createdByName}
                   {p.absenceDeducted && toPaise(p.absenceDeducted) > 0 ? ` · ${formatMoney(p.absenceDeducted, currencySymbol)} cut for days off` : ""}
                   {p.advanceDeducted && toPaise(p.advanceDeducted) > 0 ? ` · ${formatMoney(p.advanceDeducted, currencySymbol)} advances deducted` : ""}
+                  {p.holidayExtraPaid && toPaise(p.holidayExtraPaid) > 0 ? ` · + ${formatMoney(p.holidayExtraPaid, currencySymbol)} for Holidays worked` : ""}
                   {p.note ? ` · “${p.note}”` : ""}
                 </p>
               </div>
@@ -167,7 +197,7 @@ function PaymentForm({ employee, month, currencySymbol, close }: { employee: Emp
   const [paidOn, setPaidOn] = useState(toDateParam(new Date()));
   const [periodMonth, setPeriodMonth] = useState(month);
   // Advances and the attendance pay cut for the chosen month; subtracted from the salary to suggest the amount.
-  const [cuts, setCuts] = useState<{ month: string; advances: string; absence: string; absentDays: number } | null>(null);
+  const [cuts, setCuts] = useState<{ month: string; advances: string; pay: MonthPayChanges } | null>(null);
   const [method, setMethod] = useState<"CASH" | "UPI" | "CARD">("CASH");
   const [note, setNote] = useState("");
   const [fieldErr, setFieldErr] = useState<Record<string, string>>({});
@@ -179,8 +209,11 @@ function PaymentForm({ employee, month, currencySymbol, close }: { employee: Emp
     let stale = false;
     void Promise.all([advanceTotalAction(employee.id, periodMonth), absenceCutAction(employee.id, periodMonth)]).then(([adv, abs]) => {
       if (stale || !adv.ok || !abs.ok) return;
-      setCuts({ month: periodMonth, advances: adv.data, absence: abs.data.deduction, absentDays: abs.data.cutDays });
-      if (employee.monthlySalary) setAmount(trimMoney(fromPaise(Math.max(0, toPaise(employee.monthlySalary) - toPaise(adv.data) - toPaise(abs.data.deduction)))));
+      setCuts({ month: periodMonth, advances: adv.data, pay: abs.data });
+      // Someone who joined or left this month is paid only for the days with the shop.
+      const salary = abs.data.salaryForMonth ?? employee.monthlySalary;
+      if (salary)
+        setAmount(trimMoney(fromPaise(Math.max(0, toPaise(salary) - toPaise(adv.data) - toPaise(abs.data.deduction) + toPaise(abs.data.extraPay)))));
     });
     return () => {
       stale = true;
@@ -189,14 +222,27 @@ function PaymentForm({ employee, month, currencySymbol, close }: { employee: Emp
 
   const current = cuts && cuts.month === periodMonth ? cuts : null;
   const deducted = current && toPaise(current.advances) > 0 ? current.advances : null;
-  const absence = current && toPaise(current.absence) > 0 ? current.absence : null;
+  const pay = current?.pay ?? null;
+  const absence = pay && toPaise(pay.deduction) > 0 ? pay.deduction : null;
+  const extra = pay && toPaise(pay.extraPay) > 0 ? pay.extraPay : null;
+  // Joined or left during the month: only part of the salary is due.
+  const partMonth = pay && pay.salaryForMonth !== null && pay.daysWithShop < pay.daysInMonth ? pay : null;
+  const base = partMonth ? partMonth.salaryForMonth : employee.monthlySalary;
+  // The salary waits until the month is over and every day of it is marked.
+  const blocked = !pay
+    ? null
+    : !pay.monthOver
+      ? `${formatMonth(periodMonth)} isn't over yet. Pay the salary after the month ends.`
+      : pay.notMarkedDays.length
+        ? `${pay.notMarkedDays.length} day${pay.notMarkedDays.length === 1 ? "" : "s"} not marked in ${formatMonth(periodMonth)}: ${pay.notMarkedDays.map((d) => Number(d.slice(8))).join(", ")}. Mark them first.`
+        : null;
 
   const submit = (e: React.FormEvent) => {
     e.preventDefault();
     setFieldErr({});
     setError(null);
     start(async () => {
-      const res = await addSalaryPaymentAction({ employeeId: employee.id, amount, paidOn, periodMonth, paymentMethod: method, note, advanceDeducted: deducted ?? undefined, absenceDeducted: absence ?? undefined });
+      const res = await addSalaryPaymentAction({ employeeId: employee.id, amount, paidOn, periodMonth, paymentMethod: method, note, advanceDeducted: deducted ?? undefined, absenceDeducted: absence ?? undefined, holidayExtraPaid: extra ?? undefined });
       if (!res.ok) {
         setFieldErr(res.fieldErrors ?? {});
         setError(res.fieldErrors ? null : res.error);
@@ -226,12 +272,22 @@ function PaymentForm({ employee, month, currencySymbol, close }: { employee: Emp
             <option value="CARD">Card / bank</option>
           </NativeSelect>
         </Field>
-        {deducted || absence ? (
+        {blocked ? (
+          <p role="alert" className="rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm text-destructive sm:col-span-2">
+            {blocked}{" "}
+            <Link href={`/attendance?view=month&month=${periodMonth}`} className="font-medium underline">
+              Open attendance
+            </Link>
+          </p>
+        ) : null}
+        {!blocked && (deducted || absence || extra || partMonth) ? (
           <p className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900 sm:col-span-2 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200">
             Salary {formatMoney(employee.monthlySalary, currencySymbol)}
-            {absence ? ` − ${formatMoney(absence, currencySymbol)} for ${current!.absentDays} day${current!.absentDays === 1 ? "" : "s"} off` : ""}
-            {deducted ? ` − advances ${formatMoney(deducted, currencySymbol)}` : ""} in {formatMonth(periodMonth)} ={" "}
-            {formatMoney(fromPaise(toPaise(employee.monthlySalary) - toPaise(absence) - toPaise(deducted)), currencySymbol)}
+            {partMonth ? ` for ${partMonth.daysWithShop} of ${partMonth.daysInMonth} days with the shop = ${formatMoney(partMonth.salaryForMonth, currencySymbol)}` : ""}
+            {absence ? ` − ${formatMoney(absence, currencySymbol)} for ${pay!.cutDays} day${pay!.cutDays === 1 ? "" : "s"} off` : ""}
+            {deducted ? ` − advances ${formatMoney(deducted, currencySymbol)}` : ""}
+            {extra ? ` + ${formatMoney(extra, currencySymbol)} for ${pay!.extraDays} Holiday${pay!.extraDays === 1 ? "" : "s"} worked` : ""} in {formatMonth(periodMonth)} ={" "}
+            {formatMoney(fromPaise(toPaise(base) - toPaise(absence) - toPaise(deducted) + toPaise(extra)), currencySymbol)}
           </p>
         ) : null}
         <Field label="Note (optional)" htmlFor={`${id}-note`} error={fieldErr.note} className="sm:col-span-2">
@@ -247,7 +303,7 @@ function PaymentForm({ employee, month, currencySymbol, close }: { employee: Emp
         <Button type="button" variant="outline" size="lg" className="h-11 flex-1 sm:flex-none" onClick={close} disabled={pending}>
           Cancel
         </Button>
-        <Button type="submit" size="lg" className="h-11 flex-1 sm:flex-none" disabled={pending}>
+        <Button type="submit" size="lg" className="h-11 flex-1 sm:flex-none" disabled={pending || Boolean(blocked)}>
           {pending ? <LoaderCircle className="animate-spin" /> : <Banknote />} Save payment
         </Button>
       </DialogFooter>

@@ -34,7 +34,7 @@ import {
   productCreateSchema,
   salaryPaymentSchema,
 } from "@/lib/validation/schemas";
-import { endOfDay, startOfDay, toDateParam, toMonthParam } from "@/lib/dates";
+import { endOfDay, startOfDay, toDateParam } from "@/lib/dates";
 import { addDaysInZone } from "@/lib/timezone";
 import { seedBasics } from "./helpers";
 import type { SessionUser } from "@/lib/auth/session";
@@ -100,7 +100,7 @@ describe("money in and out for a period", () => {
     await recordAdvance(advanceSchema.parse({ employeeId: e.id, amount: "500" }), manager);
     await recordAdvance(advanceSchema.parse({ employeeId: e.id, amount: "1000", paymentMethod: "UPI" }), owner);
     // 15000 less the 1500 already taken.
-    await addSalaryPayment(salaryPaymentSchema.parse({ employeeId: e.id, amount: "13500", paidOn: toDateParam(new Date()), periodMonth: toMonthParam(), advanceDeducted: "1500", paymentMethod: "UPI" }), owner);
+    await addSalaryPayment(salaryPaymentSchema.parse({ employeeId: e.id, amount: "13500", paidOn: toDateParam(new Date()), advanceDeducted: "1500", paymentMethod: "UPI" }), owner);
 
     const m = await getMoneyMovement(today());
     expect(m.cash).toMatchObject({ advances: "500.00", salary: "0.00", out: "500.00" });
