@@ -63,6 +63,8 @@ enum EnquiryStatus {
   COMING
   NOT_INTERESTED
   VISITED
+  /// Reminders only: the last replacement message was sent, nothing more is sent for that purchase.
+  FINISHED
 }
 
 /// Why a number is on the Calls page.
@@ -80,6 +82,24 @@ enum CallResult {
   CALL_BACK
   NO_ANSWER
   NOT_INTERESTED
+  /// Not a phone call: staff sent the customer a WhatsApp message (servicing/replacement reminder).
+  WHATSAPP_SENT
+}
+
+/// How a customer first found the shop (the first contact decides; it never changes by itself).
+enum LeadSource {
+  /// Messaged on WhatsApp from a Facebook/Instagram Click-to-WhatsApp ad (Meta tells us which ad).
+  WHATSAPP_AD
+  /// Messaged on WhatsApp without an ad.
+  WHATSAPP_ORGANIC
+  WALK_IN
+  PHONE_CALL
+  JUSTDIAL
+  INSTAGRAM
+  FACEBOOK
+  GOOGLE
+  REFERRAL
+  OTHER
 }
 
 enum AttendanceStatus {
@@ -411,6 +431,13 @@ model BusinessSettings {
   openingAt         DateTime? @db.Timestamptz(3)
   /// The shop's owners (partners), picked when one of them takes money from the shop.
   ownerNames        String[]  @default([])
+  /// WhatsApp texts behind the customer buttons; null = the app's built-in wording.
+  serviceMessage    String?
+  replaceMessage    String?
+  missYouMessage    String?
+  paymentMessage    String?
+  /// The second replacement message, sent 15 days after the first.
+  replaceAgainMessage String?
   updatedAt         DateTime  @updatedAt @db.Timestamptz(3)
 }
 
@@ -530,6 +557,8 @@ model Expense {
   amount        Decimal       @db.Decimal(12, 2)
   description   String
   paymentMethod PaymentMethod @default(CASH)
+  /// Money spent on Facebook/Instagram/Google ads; the Marketing report sets it against ad customers.
+  forAds        Boolean       @default(false)
   createdById   String
   createdAt     DateTime      @default(now()) @db.Timestamptz(3)
   updatedAt     DateTime      @updatedAt @db.Timestamptz(3)
@@ -566,12 +595,13 @@ model Enquiry {
   sourceBillId  String?
   /// SERVICE: when this servicing round started (the purchase or the last servicing visit).
   cycleStart    DateTime?     @db.Timestamptz(3)
-  createdById   String
+  /// null = added by the app itself (a WhatsApp message arrived).
+  createdById   String?
   createdAt     DateTime      @default(now()) @db.Timestamptz(3)
   updatedAt     DateTime      @updatedAt @db.Timestamptz(3)
 
   calls       EnquiryCall[]
-  createdBy   User          @relation("EnquiryCreatedBy", fields: [createdById], references: [id])
+  createdBy   User?         @relation("EnquiryCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
   visitedBill Bill?         @relation("EnquiryVisitedBill", fields: [visitedBillId], references: [id], onDelete: SetNull)
   sourceBill  Bill?         @relation("EnquirySourceBill", fields: [sourceBillId], references: [id], onDelete: SetNull)
 
@@ -598,6 +628,63 @@ model EnquiryCall {
   calledBy User    @relation("EnquiryCallBy", fields: [calledById], references: [id])
 
   @@index([enquiryId, calledAt])
+}
+
+// ---------- Customers (CRM) ----------
+
+/// One person, known by their phone number (last 10 digits, the same key bills and calls use).
+/// Visits, spending and what they owe are NOT stored here: they are read from their bills,
+/// so they can never go out of step.
+model Customer {
+  id             String     @id @default(cuid())
+  phoneKey       String     @unique
+  /// As last typed, for display and tap-to-call.
+  phone          String
+  name           String?
+  /// First contact decides the source (an ad chat followed by a visit counts for the ad).
+  source         LeadSource @default(OTHER)
+  firstContactAt DateTime   @db.Timestamptz(3)
+  /// WHATSAPP_AD: the Meta ad they came from.
+  adId           String?
+  adHeadline     String?
+  tags           String[]   @default([])
+  notes          String?
+  birthday       DateTime?  @db.Timestamptz(3)
+  /// Last WhatsApp message they sent us.
+  lastMessageAt  DateTime?  @db.Timestamptz(3)
+  /// The customer gets their wig serviced somewhere else: no servicing reminders (replacement still comes).
+  servicesElsewhere Boolean @default(false)
+  /// When the "payment due" / "we miss you" WhatsApp text was last opened for them.
+  paymentMsgAt   DateTime?  @db.Timestamptz(3)
+  missYouMsgAt   DateTime?  @db.Timestamptz(3)
+  createdAt      DateTime   @default(now()) @db.Timestamptz(3)
+  updatedAt      DateTime   @updatedAt @db.Timestamptz(3)
+
+  contacts CustomerContact[]
+
+  @@index([source, firstContactAt])
+  @@index([firstContactAt])
+}
+
+/// A message the customer sent us (WhatsApp). Kept for counting forever; the text itself
+/// is wiped after 90 days so the shop holds as little personal data as it needs.
+model CustomerContact {
+  id          String     @id @default(cuid())
+  customerId  String
+  channel     LeadSource
+  receivedAt  DateTime   @db.Timestamptz(3)
+  /// WhatsApp's message id; Meta may deliver the same message twice, this keeps one.
+  waMessageId String?    @unique
+  text        String?
+  adId        String?
+  adHeadline  String?
+  adUrl       String?
+  ctwaClid    String?
+
+  customer Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+
+  @@index([customerId, receivedAt])
+  @@index([receivedAt])
 }
 
 // ---------- Attendance ----------

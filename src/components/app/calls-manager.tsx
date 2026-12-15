@@ -38,6 +38,7 @@ const STATUS_CHIP: Record<EnquiryStatus, { text: string; className: string }> = 
   COMING: { text: "Coming", className: "bg-emerald-100 text-emerald-800 dark:bg-emerald-500/10 dark:text-emerald-300" },
   VISITED: { text: "Visited", className: "bg-emerald-600 text-white dark:bg-emerald-500/30 dark:text-emerald-100" },
   NOT_INTERESTED: { text: "Not interested", className: "bg-muted text-muted-foreground" },
+  FINISHED: { text: "Finished", className: "bg-muted text-muted-foreground" },
 };
 
 function StatusChip({ status }: { status: EnquiryStatus }) {
@@ -124,6 +125,8 @@ function statusLine(e: EnquiryDTO): { text: string; late?: boolean } {
       return { text: `Visited ${e.visitedAt ? formatDate(e.visitedAt) : ""} · ${e.visitedBillNumber ?? "marked by hand"}` };
     case "NOT_INTERESTED":
       return { text: `Not interested${e.calls[0] ? ` · ${formatDate(e.calls[0].calledAt)}` : ""}` };
+    case "FINISHED":
+      return { text: "Reminders finished" };
   }
 }
 
@@ -369,7 +372,10 @@ function EnquiryRow({ enquiry: e, onLog, onEdit, onVisited }: { enquiry: Enquiry
 
 /* ---------- Log call ---------- */
 
-const RESULT_OPTIONS: { value: CallResult; label: string; hint: string; icon: React.ComponentType<{ className?: string }> }[] = [
+/** What the customer said on a phone call (WhatsApp reminders are noted on the Customers page). */
+type PhoneResult = Exclude<CallResult, "WHATSAPP_SENT">;
+
+const RESULT_OPTIONS: { value: PhoneResult; label: string; hint: string; icon: React.ComponentType<{ className?: string }> }[] = [
   { value: "COMING", label: "Coming", hint: "Pick the day", icon: Store },
   { value: "CALL_BACK", label: "Call back later", hint: "Pick when", icon: CalendarCheck },
   { value: "NO_ANSWER", label: "No answer", hint: "Try again tomorrow", icon: PhoneMissed },
@@ -379,7 +385,7 @@ const RESULT_OPTIONS: { value: CallResult; label: string; hint: string; icon: Re
 function LogCallForm({ enquiry, close }: { enquiry: EnquiryDTO; close: () => void }) {
   const id = useId();
   const today = toDateParam(new Date());
-  const [result, setResult] = useState<CallResult | null>(null);
+  const [result, setResult] = useState<PhoneResult | null>(null);
   const [date, setDate] = useState(today);
   const [name, setName] = useState(enquiry.name ?? "");
   const [interest, setInterest] = useState(enquiry.interest ?? "");
@@ -389,7 +395,7 @@ function LogCallForm({ enquiry, close }: { enquiry: EnquiryDTO; close: () => voi
   const [pending, start] = useTransition();
   const needsDate = result === "COMING" || result === "CALL_BACK";
 
-  const pick = (r: CallResult) => {
+  const pick = (r: PhoneResult) => {
     setResult(r);
     // Coming usually means today; a call-back usually means tomorrow.
     if (r === "CALL_BACK" && date === today) setDate(toDateParam(addDaysInZone(startOfDayInZone(new Date()), 1)));

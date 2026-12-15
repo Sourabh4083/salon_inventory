@@ -60,7 +60,7 @@ export type EnquiryDTO = {
   serviceOn: string | null;
   /** REPLACE: the last servicing visit, if there was one. */
   lastServiceAt: string | null;
-  /** SERVICE / REPLACE: 7 months after buying. */
+  /** SERVICE / REPLACE: 9 months after buying. */
   replaceOn: string | null;
   calls: EnquiryCallDTO[];
 };
@@ -87,7 +87,7 @@ function toEnquiryDTO(e: EnquiryRow): EnquiryDTO {
     visitedBillId: e.visitedBillId,
     visitedBillNumber: e.visitedBill?.billNumber ?? null,
     createdAt: e.createdAt.toISOString(),
-    createdByName: e.createdBy.name,
+    createdByName: e.createdBy?.name ?? "the app",
     sourceBillId: e.sourceBillId,
     sourceBillNumber: e.sourceBill?.billNumber ?? null,
     boughtAt: e.sourceBill?.createdAt.toISOString() ?? null,
@@ -164,9 +164,9 @@ function todayOrder(a: EnquiryRow, b: EnquiryRow) {
 }
 
 /**
- * A servicing card whose replacement date (7 months after buying) has come turns into a
+ * A servicing card whose replacement date (9 months after buying) has come turns into a
  * replacement card. It is due on the replacement date, unless the staff already picked a later
- * call-back day or the customer said they are coming. Run before showing the Calls page.
+ * call-back day or the customer said they are coming. Run before showing the Customers page.
  */
 export async function rollOverDueReplacements(now = new Date()): Promise<number> {
   const cards = await prisma.enquiry.findMany({
@@ -199,7 +199,8 @@ export async function listEnquiries(params: { tab: CallsTab; search?: string; pa
   const page = Math.max(1, params.page ?? 1);
   const pageSize = Math.min(100, Math.max(1, params.pageSize ?? PAGE_SIZE));
   const search = searchWhere(params.search);
-  const where: Prisma.EnquiryWhereInput = search ? { AND: [tabWhere(params.tab, now), search] } : tabWhere(params.tab, now);
+  // Calls is for leads only; servicing and replacement reminders live on the Customers page.
+  const where: Prisma.EnquiryWhereInput = { AND: [{ kind: "LEAD" }, tabWhere(params.tab, now), ...(search ? [search] : [])] };
 
   if (params.tab === "today") {
     // The day's call list is short; its order mixes two dates, so sort it here.
@@ -224,7 +225,7 @@ export async function listEnquiries(params: { tab: CallsTab; search?: string; pa
 
 export async function callsTabCounts(actor: SessionUser, now = new Date()): Promise<Record<CallsTab, number>> {
   assertCan(actor);
-  const counts = await Promise.all(CALLS_TABS.map((tab) => prisma.enquiry.count({ where: tabWhere(tab, now) })));
+  const counts = await Promise.all(CALLS_TABS.map((tab) => prisma.enquiry.count({ where: { AND: [{ kind: "LEAD" }, tabWhere(tab, now)] } })));
   return Object.fromEntries(CALLS_TABS.map((tab, i) => [tab, counts[i]])) as Record<CallsTab, number>;
 }
 
@@ -295,6 +296,7 @@ const RESULT_TEXT: Record<CallResult, string> = {
   CALL_BACK: "call back later",
   NO_ANSWER: "no answer",
   NOT_INTERESTED: "not interested",
+  WHATSAPP_SENT: "WhatsApp sent",
 };
 
 export async function logCall(input: CallLogData, actor: SessionUser, now = new Date()): Promise<EnquiryDTO> {

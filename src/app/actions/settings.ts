@@ -7,15 +7,17 @@ import {
   balancesSchema,
   cashDepositSchema,
   fieldErrors,
+  messageTemplatesSchema,
   ownerNamesSchema,
   ownerWithdrawalSchema,
   settingsSchema,
   type BalancesInput,
   type CashDepositInput,
+  type MessageTemplatesInput,
   type OwnerNamesInput,
   type OwnerWithdrawalInput,
 } from "@/lib/validation/schemas";
-import { setOwnerNames, updateSettings, type BusinessSettingsData } from "@/lib/services/settings";
+import { setMessageTemplates, setOwnerNames, updateSettings, type BusinessSettingsData } from "@/lib/services/settings";
 import { addOwnerWithdrawal, deleteCashDeposit, deleteOwnerWithdrawal, moveCashToBank, setBalances } from "@/lib/services/cashbook";
 
 /** Owner: types what is in the drawer and the bank now; the running balances restart from there. */
@@ -95,6 +97,20 @@ export async function setOwnerNamesAction(input: OwnerNamesInput): Promise<Actio
     await setOwnerNames(parsed.data.names, user.id);
     revalidatePath("/settings");
     revalidatePath("/reports");
+    return { ok: true, data: undefined };
+  } catch (err) {
+    return toActionError(err);
+  }
+}
+
+/** Owner: the WhatsApp texts behind the customer buttons (servicing, replacement, ...). */
+export async function setMessageTemplatesAction(input: MessageTemplatesInput): Promise<ActionResult> {
+  try {
+    const user = await requirePermission("settings.manage");
+    const parsed = messageTemplatesSchema.safeParse(input);
+    if (!parsed.success) return { ok: false, error: "Please fix the highlighted fields.", fieldErrors: fieldErrors(parsed.error) };
+    await setMessageTemplates(parsed.data, user.id);
+    revalidatePath("/", "layout");
     return { ok: true, data: undefined };
   } catch (err) {
     return toActionError(err);

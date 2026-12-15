@@ -1,6 +1,7 @@
 import { cache } from "react";
 import { prisma } from "@/lib/db";
 import { DEFAULT_LOW_STOCK_THRESHOLD } from "@/lib/stock-status";
+import { DEFAULT_MESSAGES, MESSAGE_KINDS, type MessageKind, type MessageTemplates } from "@/lib/customer-messages";
 
 export type BusinessSettingsData = {
   businessName: string;
@@ -57,6 +58,39 @@ export async function getOwnerNames(): Promise<string[]> {
   await getSettings(); // makes sure the settings row exists
   const row = await prisma.businessSettings.findUnique({ where: { id: "default" }, select: { ownerNames: true } });
   return row?.ownerNames ?? [];
+}
+
+/** WhatsApp texts behind the customer buttons: the owner's wording, or the built-in one. */
+export async function getMessageTemplates(): Promise<{ templates: MessageTemplates; custom: Record<MessageKind, boolean> }> {
+  await getSettings();
+  const row = await prisma.businessSettings.findUnique({
+    where: { id: "default" },
+    select: { serviceMessage: true, replaceMessage: true, missYouMessage: true, paymentMessage: true, replaceAgainMessage: true },
+  });
+  const stored: Record<MessageKind, string | null> = {
+    service: row?.serviceMessage ?? null,
+    replace: row?.replaceMessage ?? null,
+    replaceAgain: row?.replaceAgainMessage ?? null,
+    missYou: row?.missYouMessage ?? null,
+    payment: row?.paymentMessage ?? null,
+  };
+  return {
+    templates: Object.fromEntries(MESSAGE_KINDS.map((k) => [k, stored[k] ?? DEFAULT_MESSAGES[k]])) as MessageTemplates,
+    custom: Object.fromEntries(MESSAGE_KINDS.map((k) => [k, stored[k] !== null])) as Record<MessageKind, boolean>,
+  };
+}
+
+/** An empty box (null) goes back to the built-in wording. */
+export async function setMessageTemplates(data: Record<MessageKind, string | null>, actorId: string) {
+  await getSettings();
+  const keep = (k: MessageKind) => (data[k] && data[k] !== DEFAULT_MESSAGES[k] ? data[k] : null);
+  await prisma.businessSettings.update({
+    where: { id: "default" },
+    data: { serviceMessage: keep("service"), replaceMessage: keep("replace"), missYouMessage: keep("missYou"), paymentMessage: keep("payment"), replaceAgainMessage: keep("replaceAgain") },
+  });
+  await prisma.auditLog.create({
+    data: { action: "MESSAGES_UPDATED", entityType: "BusinessSettings", entityId: "default", summary: "WhatsApp message texts updated", actorId },
+  });
 }
 
 export async function setOwnerNames(names: string[], actorId: string) {

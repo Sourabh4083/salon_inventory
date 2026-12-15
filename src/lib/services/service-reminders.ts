@@ -4,15 +4,20 @@ import { recordAudit } from "@/lib/services/audit";
 import { LINKABLE_STATUSES, OPEN_STATUSES } from "@/lib/services/enquiries";
 import { addDaysInZone, addMonthsInZone } from "@/lib/timezone";
 import { phoneKey } from "@/lib/phone";
-import { REPLACE_AFTER_MONTHS, SERVICE_EVERY_DAYS, SERVICE_MIN_GAP_DAYS } from "@/lib/constants";
+import { REPLACE_AFTER_MONTHS, REPLACE_AGAIN_DAYS, SERVICE_EVERY_DAYS, SERVICE_MIN_GAP_DAYS } from "@/lib/constants";
+import { endOfDay } from "@/lib/dates";
+import { AppError } from "@/lib/errors";
+import { can } from "@/lib/permissions";
+import type { SessionUser } from "@/lib/auth/session";
 
 /**
- * Servicing reminders on the Calls page. Selling a product whose category "needs servicing"
- * (wigs, hair systems, ...) to a customer with a phone number adds ONE Calls card: SERVICE,
- * due 25 days later. A later bill from the same number (15+ days on) counts as the servicing
- * visit and the next card is due 25 days after it. Once the replacement date (7 months after
- * buying) comes, the card turns into REPLACE (see rollOverDueReplacements in enquiries.ts).
+ * Servicing reminders, sent as WhatsApp texts from the Customers page. Selling a product whose
+ * category "needs servicing" (wigs, hair systems, ...) to a customer with a phone number adds ONE
+ * reminder: SERVICE, due 25 days later. A later bill from the same number (15+ days on) counts as
+ * the servicing visit and the next one is due 25 days after it. Once the replacement date (9 months
+ * after buying) comes, it turns into REPLACE (see rollOverDueReplacements in enquiries.ts).
  * Buying a new one starts over. Everything runs inside the bill's transaction.
+ * The rows are Enquiry rows (kind SERVICE / REPLACE); the Calls page shows only leads.
  */
 
 type Tx = Prisma.TransactionClient;
@@ -41,7 +46,13 @@ async function startReminders(tx: Tx, bill: ReminderBill, key: string, products:
     data: { status: "VISITED", visitedBillId: bill.id, visitedAt: bill.createdAt, nextCallOn: null, comingOn: null },
   });
   const common = { name: bill.customerName, phone: bill.customerPhone!, phoneKey: key, interest: products.join(", "), status: "CALL_BACK" as const, sourceBillId: bill.id, createdById: actorId };
-  await tx.enquiry.create({ data: { ...common, kind: "SERVICE", nextCallOn: serviceDueOn(bill.createdAt), cycleStart: bill.createdAt } });
+  // Someone who gets servicing done elsewhere only hears from us at replacement time.
+  const elsewhere = (await tx.customer.findUnique({ where: { phoneKey: key }, select: { servicesElsewhere: true } }))?.servicesElsewhere ?? false;
+  await tx.enquiry.create({
+    data: elsewhere
+      ? { ...common, kind: "REPLACE", nextCallOn: replaceDueOn(bill.createdAt), cycleStart: bill.createdAt }
+      : { ...common, kind: "SERVICE", nextCallOn: serviceDueOn(bill.createdAt), cycleStart: bill.createdAt },
+  });
   await recordAudit(tx, {
     action: "SERVICE_REMINDERS_STARTED",
     entityType: "Bill",
@@ -225,4 +236,97 @@ export async function syncRemindersForEditedBill(tx: Tx, bill: ReminderBill, pre
       actorId,
     });
   }
+}
+
+/* ---------- Sending the reminders (Customers page) ---------- */
+
+/** The day a reminder is due: the "coming" day a customer gave on an old call, else nextCallOn. */
+export function reminderDueOn(e: { status: string; nextCallOn: Date | null; comingOn: Date | null }): Date | null {
+  return e.status === "COMING" ? e.comingOn : e.nextCallOn;
+}
+
+/** Notes on the WhatsApp-sent entries, so replacement texts can be counted (and read in the history). */
+export const SENT_NOTE = { service: "Servicing reminder", replace: "Replacement reminder", replaceAgain: "Second replacement reminder" } as const;
+
+/** Replacement texts already sent for this purchase. */
+async function replacementSends(tx: Pick<Tx, "enquiryCall">, enquiryId: string): Promise<number> {
+  return tx.enquiryCall.count({ where: { enquiryId, result: "WHATSAPP_SENT", note: { in: [SENT_NOTE.replace, SENT_NOTE.replaceAgain] } } });
+}
+
+export type ReminderSendKind = "service" | "replace" | "replaceAgain";
+
+/** Which text a due reminder sends: servicing, the first replacement text or the second one. */
+export async function reminderSendKind(e: { id: string; kind: string }): Promise<ReminderSendKind> {
+  if (e.kind === "SERVICE") return "service";
+  return (await replacementSends(prisma, e.id)) ? "replaceAgain" : "replace";
+}
+
+/**
+ * Staff opened WhatsApp with the reminder text. Each reminder is sent once:
+ * - servicing → the next one is due 25 days after the date this one was due (or the
+ *   replacement, if that comes first);
+ * - replacement → one more text 15 days later; after that nothing more for this purchase.
+ * Only a reminder that is due today or earlier can be sent, so a double tap does nothing.
+ */
+export async function logReminderSent(enquiryId: string, actor: SessionUser, now = new Date()): Promise<{ nextOn: string | null }> {
+  if (!can(actor.role, "customer.manage")) throw new AppError("You cannot send customer reminders.", "FORBIDDEN");
+  return prisma.$transaction(async (tx) => {
+    const e = await tx.enquiry.findUnique({ where: { id: enquiryId }, include: { sourceBill: { select: { createdAt: true } } } });
+    if (!e || e.kind === "LEAD") throw new AppError("Reminder not found.", "NOT_FOUND");
+    if (!OPEN_STATUSES.includes(e.status)) throw new AppError("This reminder is already closed.");
+    const due = reminderDueOn(e);
+    if (!due || due > endOfDay(now)) throw new AppError("This reminder is not due yet.");
+    const who = e.name ? `${e.name} (${e.phone})` : e.phone;
+
+    let data: Prisma.EnquiryUpdateInput;
+    let sent: ReminderSendKind;
+    if (e.kind === "SERVICE") {
+      const next = serviceDueOn(due);
+      const replaceOn = e.sourceBill ? replaceDueOn(e.sourceBill.createdAt) : null;
+      const replaceNext = replaceOn !== null && next >= replaceOn;
+      data = { status: "CALL_BACK", comingOn: null, ...(replaceNext ? { kind: "REPLACE", nextCallOn: replaceOn } : { nextCallOn: next }) };
+      sent = "service";
+    } else {
+      const last = (await replacementSends(tx, e.id)) > 0;
+      data = last ? { status: "FINISHED", nextCallOn: null, comingOn: null } : { status: "CALL_BACK", comingOn: null, nextCallOn: addDaysInZone(now, REPLACE_AGAIN_DAYS) };
+      sent = last ? "replaceAgain" : "replace";
+    }
+
+    const updated = await tx.enquiry.update({ where: { id: e.id }, data });
+    await tx.enquiryCall.create({ data: { enquiryId: e.id, result: "WHATSAPP_SENT", note: SENT_NOTE[sent], followUpOn: updated.nextCallOn, calledById: actor.id, calledAt: now } });
+    await recordAudit(tx, { action: "ENQUIRY_WHATSAPP_SENT", entityType: "Enquiry", entityId: e.id, summary: `${SENT_NOTE[sent]} sent on WhatsApp to ${who}`, actorId: actor.id });
+    return { nextOn: updated.nextCallOn?.toISOString() ?? null };
+  });
+}
+
+/**
+ * "Gets servicing done elsewhere" switched on or off (inside the customer's edit).
+ * On: the open servicing reminder waits for the replacement date instead.
+ * Off: servicing reminders start again, the next one 25 days from today (unless the
+ * replacement comes first, or its texts have already started).
+ */
+export async function applyServicingElsewhere(tx: Tx, key: string, on: boolean, actorId: string, now = new Date()): Promise<void> {
+  const e = await tx.enquiry.findFirst({
+    where: { phoneKey: key, kind: { in: [...REMINDER_KINDS] }, status: { in: OPEN_STATUSES }, sourceBillId: { not: null } },
+    orderBy: { createdAt: "desc" },
+    include: { sourceBill: { select: { createdAt: true } } },
+  });
+  if (!e?.sourceBill) return;
+  const replaceOn = replaceDueOn(e.sourceBill.createdAt);
+  if (on && e.kind === "SERVICE") {
+    await tx.enquiry.update({ where: { id: e.id }, data: { kind: "REPLACE", status: "CALL_BACK", nextCallOn: replaceOn, comingOn: null } });
+  } else if (!on && e.kind === "REPLACE") {
+    const next = serviceDueOn(now);
+    if (next >= replaceOn || (await replacementSends(tx, e.id))) return;
+    await tx.enquiry.update({ where: { id: e.id }, data: { kind: "SERVICE", status: "CALL_BACK", nextCallOn: next, comingOn: null, cycleStart: now } });
+  } else {
+    return;
+  }
+  await recordAudit(tx, {
+    action: "SERVICE_REMINDERS_CHANGED",
+    entityType: "Enquiry",
+    entityId: e.id,
+    summary: `${e.name ?? e.phone}: ${on ? "gets servicing done elsewhere, servicing reminders stopped" : "servicing reminders started again"}`,
+    actorId,
+  });
 }

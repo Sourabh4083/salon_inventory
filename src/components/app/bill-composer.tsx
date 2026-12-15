@@ -141,6 +141,7 @@ export function BillComposer({
   open,
   employees = [],
   serviceProductIds = [],
+  prefill,
 }: {
   services: ServiceDTO[];
   currencySymbol: string;
@@ -150,6 +151,8 @@ export function BillComposer({
   employees?: { id: string; name: string }[];
   /** Products already on the bill whose category needs servicing (for the mobile-number hint). */
   serviceProductIds?: string[];
+  /** "New bill" from a customer's page: their name and number filled in. */
+  prefill?: { name: string; phone: string };
 }) {
   const router = useRouter();
   const init = edit ?? open;
@@ -162,8 +165,8 @@ export function BillComposer({
     setErrors((prev) => ({ ...prev, employeeIds: "" }));
   };
   const [discarding, setDiscarding] = useState(false);
-  const [customerName, setCustomerName] = useState(init?.customerName ?? "");
-  const [customerPhone, setCustomerPhone] = useState(init?.customerPhone ?? "");
+  const [customerName, setCustomerName] = useState(init?.customerName ?? prefill?.name ?? "");
+  const [customerPhone, setCustomerPhone] = useState(init?.customerPhone ?? prefill?.phone ?? "");
   const [discount, setDiscount] = useState(init?.discount ?? "");
   const [payment, setPayment] = useState<PaymentMethod>(edit?.paymentMethod ?? "CASH");
   const [payLater, setPayLater] = useState(edit?.payLater ?? false);
@@ -213,8 +216,8 @@ export function BillComposer({
     setServiceIds(new Set(draft.serviceIds ?? []));
     // Someone who left the shop since can't be picked any more.
     setEmployeeIds((draft.employeeIds ?? []).filter((id) => employees.some((e) => e.id === id)));
-    setCustomerName(draft.customerName ?? "");
-    setCustomerPhone(draft.customerPhone ?? "");
+    setCustomerName(prefill ? prefill.name : (draft.customerName ?? ""));
+    setCustomerPhone(prefill ? prefill.phone : (draft.customerPhone ?? ""));
     setDiscount(draft.discount ?? "");
     if (draft.payment) setPayment(draft.payment);
     setPayLater(Boolean(draft.payLater));

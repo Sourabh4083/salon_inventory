@@ -12,6 +12,8 @@ import { listExpenses } from "@/lib/services/expenses";
 import { getPurchaseReport } from "@/lib/services/orders";
 import { listEmployees } from "@/lib/services/employees";
 import { attendanceSummaries } from "@/lib/services/attendance";
+import { listCustomers } from "@/lib/services/customers";
+import { CUSTOMER_VIEWS, type CustomerView } from "@/lib/customer-labels";
 import { isMonthParam, monthRange, resolveRange, toDateParam, toMonthParam } from "@/lib/dates";
 import { formatDate, formatDateTime } from "@/lib/format";
 import { MOVEMENT_LABEL, UNIT_LABEL, movementLabel } from "@/lib/constants";
@@ -24,7 +26,7 @@ import type { StockStatus } from "@/lib/stock-status";
  * holds exactly the rows the owner was looking at — all of them, not just one page.
  */
 
-export const EXPORT_KINDS = ["products", "bills", "sales-report", "expenses", "salaries", "stock-activity"] as const;
+export const EXPORT_KINDS = ["products", "bills", "sales-report", "expenses", "salaries", "stock-activity", "customers"] as const;
 export type ExportKind = (typeof EXPORT_KINDS)[number];
 
 export type ExportFile = { fileName: string; body: Buffer };
@@ -329,6 +331,30 @@ async function stockActivitySheets(p: Params): Promise<Sheet[]> {
   ];
 }
 
+/** The customer list as filtered on screen. */
+async function customersSheets(p: Params, actor: SessionUser): Promise<Sheet[]> {
+  const view = CUSTOMER_VIEWS.includes(p.view as CustomerView) ? (p.view as CustomerView) : "all";
+  const items = await collect((page) => listCustomers({ search: p.q, view, tag: p.tag || undefined, page, pageSize: 100 }, actor));
+  return [
+    {
+      name: "Customers",
+      rows: items.map((c) => ({
+        Name: c.name,
+        Phone: c.phone,
+        Tags: c.tags.join(", "),
+        Visits: c.visits,
+        "First visit": c.firstVisit ? formatDate(c.firstVisit) : null,
+        "Last visit": c.lastVisit ? formatDate(c.lastVisit) : null,
+        Spent: num(c.spent),
+        Owes: num(c.owes),
+        "Servicing elsewhere": c.servicesElsewhere ? "Yes" : null,
+        "Next reminder":
+          c.reminder && !c.reminder.finished ? `${c.reminder.kind === "REPLACE" ? "Replacement" : "Servicing"}${c.reminder.dueOn ? ` ${formatDate(c.reminder.dueOn)}` : ""}` : null,
+      })),
+    },
+  ];
+}
+
 /** The caller must have checked the `data.export` permission. */
 export async function buildExport(kind: ExportKind, params: Params, actor: SessionUser): Promise<ExportFile> {
   const sheets =
@@ -342,6 +368,8 @@ export async function buildExport(kind: ExportKind, params: Params, actor: Sessi
             ? await expensesSheets(params, actor)
             : kind === "salaries"
               ? await salariesSheets(params, actor)
-              : await stockActivitySheets(params);
+              : kind === "customers"
+                ? await customersSheets(params, actor)
+                : await stockActivitySheets(params);
   return { fileName: `${kind}-${toDateParam(new Date())}.xlsx`, body: workbook(sheets) };
 }

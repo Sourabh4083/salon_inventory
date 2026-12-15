@@ -647,6 +647,37 @@ export const callLogSchema = z
 export type CallLogInput = z.input<typeof callLogSchema>;
 export type CallLogData = z.output<typeof callLogSchema>;
 
+// ---- Customers ----
+
+const tagsInput = z
+  .array(z.string())
+  .max(20, "Use at most 20 tags.")
+  .default([])
+  .transform((tags) => [...new Set(tags.map((t) => t.trim().replace(/\s+/g, " ").slice(0, 30)).filter(Boolean))]);
+
+export const customerEditSchema = z.object({
+  name: optionalText(120),
+  tags: tagsInput,
+  notes: optionalText(1000),
+  birthday: optionalDateInput,
+  /** Gets the wig serviced somewhere else: no servicing reminders (replacement still comes). */
+  servicesElsewhere: z.boolean().default(false),
+});
+export type CustomerEditInput = z.input<typeof customerEditSchema>;
+export type CustomerEditData = z.output<typeof customerEditSchema>;
+
+/** WhatsApp texts in Settings; an empty box goes back to the built-in wording. */
+const messageText = optionalText(1000);
+export const messageTemplatesSchema = z.object({
+  service: messageText,
+  replace: messageText,
+  replaceAgain: messageText,
+  payment: messageText,
+  missYou: messageText,
+});
+export type MessageTemplatesInput = z.input<typeof messageTemplatesSchema>;
+export type MessageTemplatesData = z.output<typeof messageTemplatesSchema>;
+
 // ---- Attendance ----
 
 export const ATTENDANCE_STATUSES = ["PRESENT", "HOLIDAY", "ABSENT", "HALF_DAY"] as const;
