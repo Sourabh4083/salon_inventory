@@ -5,7 +5,7 @@ import { createProduct, setCategoryNeedsService } from "@/lib/services/products"
 import { addNumbers, listDueReminders, listEnquiries, logWhatsappSent } from "@/lib/services/enquiries";
 import { phoneKey as phoneKeyOf } from "@/lib/phone";
 import { createCustomer, deleteCustomer, getCustomerHistory, getCustomerProfile, listCustomers, updateCustomer, customerViewCounts } from "@/lib/services/customers";
-import { forgetOldMessageText, saveIncomingMessages } from "@/lib/services/whatsapp";
+import { saveIncomingMessages } from "@/lib/services/whatsapp";
 import { getMarketingReport } from "@/lib/services/marketing";
 import { createExpense } from "@/lib/services/expenses";
 import { getMessageTemplates, setMessageTemplates } from "@/lib/services/settings";
@@ -174,12 +174,13 @@ describe("incoming WhatsApp messages", () => {
     expect(await prisma.enquiry.count({ where: { kind: "LEAD" } })).toBe(0);
   });
 
-  it("wipes message text after 90 days but keeps the message", async () => {
+  it("keeps message text for good (chats are kept forever)", async () => {
     await receive([{ id: "old", from: "919876543210", text: "old text", at: addDaysInZone(new Date(), -100) }]);
     await receive([{ id: "new", from: "919876543210", text: "new text" }]);
     const rows = await prisma.customerContact.findMany({ orderBy: { receivedAt: "asc" } });
-    expect(rows.map((r) => r.text)).toEqual([null, "new text"]);
-    expect(await forgetOldMessageText()).toBe(0);
+    expect(rows.map((r) => r.text)).toEqual(["old text", "new text"]);
+    const chat = await prisma.chatMessage.findMany({ orderBy: { at: "asc" } });
+    expect(chat.map((m) => m.text)).toEqual(["old text", "new text"]);
   });
 });
 

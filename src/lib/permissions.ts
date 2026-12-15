@@ -37,7 +37,8 @@ export type Permission =
   | "attendance.mark"
   | "customer.view"
   | "customer.manage"
-  | "customer.delete";
+  | "customer.delete"
+  | "inbox.use";
 
 const MANAGER_PERMISSIONS: Permission[] = [
   "dashboard.view",
@@ -72,6 +73,9 @@ const MANAGER_PERMISSIONS: Permission[] = [
   // Spending totals stay with report.view; deleting a customer is the owner's call.
   "customer.view",
   "customer.manage",
+  // The WhatsApp inbox: the manager answers customers during the day, so both roles read
+  // and reply to every chat.
+  "inbox.use",
 ];
 
 const OWNER_PERMISSIONS: Permission[] = [

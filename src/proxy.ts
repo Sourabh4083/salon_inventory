@@ -14,7 +14,8 @@ import { verifySessionToken } from "@/lib/auth/token";
 const OWNER_ONLY_PREFIXES = ["/users", "/settings", "/reports", "/activity", "/pricing", "/employees/new"];
 
 /** Called by Meta without a login; the route itself checks Meta's signature on every message. */
-const PUBLIC_API = ["/api/whatsapp/webhook"];
+// Meta and Vercel Cron call these without a login; each checks its own secret.
+const PUBLIC_API = ["/api/whatsapp/webhook", "/api/cron/lead-summary"];
 
 export async function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl;

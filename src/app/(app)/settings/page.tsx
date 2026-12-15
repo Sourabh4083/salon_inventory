@@ -1,6 +1,8 @@
 import type { Metadata } from "next";
 import { requirePermissionPage } from "@/lib/auth/guards";
-import { getMessageTemplates, getOwnerNames, getSettings } from "@/lib/services/settings";
+import { getLeadSettings, getMessageTemplates, getOwnerNames, getQuickReplies, getSettings } from "@/lib/services/settings";
+import { LeadSettingsForm } from "@/components/app/lead-settings-form";
+import { QuickRepliesForm } from "@/components/app/quick-replies-form";
 import { MessageTemplatesForm } from "@/components/app/message-templates-form";
 import { listCategories } from "@/lib/services/products";
 import { listAuditLogs } from "@/lib/services/audit";
@@ -16,13 +18,15 @@ export const metadata: Metadata = { title: "Settings" };
 
 export default async function SettingsPage() {
   await requirePermissionPage("settings.manage");
-  const [settings, categories, services, audit, ownerNames, messages] = await Promise.all([
+  const [settings, categories, services, audit, ownerNames, messages, quickReplies, leadSettings] = await Promise.all([
     getSettings(),
     listCategories(),
     listServices(),
     listAuditLogs(30),
     getOwnerNames(),
     getMessageTemplates(),
+    getQuickReplies(),
+    getLeadSettings(),
   ]);
   return (
     <div className="space-y-6">
@@ -34,6 +38,10 @@ export default async function SettingsPage() {
       </div>
       <ServicesManager services={services} currencySymbol={settings.currencySymbol} />
       <MessageTemplatesForm templates={messages.templates} shop={settings.businessName} currencySymbol={settings.currencySymbol} />
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+        <LeadSettingsForm settings={leadSettings} />
+        <QuickRepliesForm replies={quickReplies} />
+      </div>
       <section className="rounded-2xl border bg-card p-5 shadow-xs sm:p-6">
         <h2 className="font-heading text-lg">Audit log</h2>
         <p className="mt-1 text-sm text-muted-foreground">Important account and product events (latest 30).</p>

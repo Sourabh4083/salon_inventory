@@ -137,32 +137,14 @@ export function MarketingView({ m, sym, rangeLabel }: { m: MarketingReport; sym:
             tone={paysOff === null ? undefined : paysOff ? "text-emerald-700 dark:text-emerald-300" : "text-destructive"}
           />
         </div>
-        {m.ads.length ? (
-          <div className="mt-4 overflow-x-auto">
-            <table className="w-full min-w-[480px] text-sm">
-              <thead>
-                <tr className="border-b text-left text-xs text-muted-foreground">
-                  <th className="py-2 pr-3 font-medium">Ad</th>
-                  <th className="py-2 pr-3 text-right font-medium">New messages</th>
-                  <th className="py-2 pr-3 text-right font-medium">Came to shop</th>
-                  <th className="py-2 text-right font-medium">Sales</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y">
-                {m.ads.map((a) => (
-                  <tr key={a.adId ?? a.headline}>
-                    <td className="py-2 pr-3">{a.headline}</td>
-                    <td className="py-2 pr-3 text-right tabular-nums">{formatNumber(a.leads)}</td>
-                    <td className="py-2 pr-3 text-right tabular-nums">{formatNumber(a.came)}</td>
-                    <td className="py-2 text-right tabular-nums">{money(a.sales)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        ) : (
-          <p className="mt-4 text-sm text-muted-foreground">No messages from ads in this period. Ad messages appear here once WhatsApp is connected (see README) and Click-to-WhatsApp ads are running.</p>
-        )}
+        <p className="mt-4 text-sm text-muted-foreground">
+          {m.ads.length ? `${formatNumber(m.ads.length)} ad${m.ads.length === 1 ? "" : "s"} brought messages in this period. ` : "No messages from ads in this period. "}
+          Which campaign works best, with Meta&apos;s spend per campaign:{" "}
+          <Link href="/campaigns" className="font-medium text-primary hover:underline">
+            open Campaigns
+          </Link>
+          .
+        </p>
       </Panel>
 
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">

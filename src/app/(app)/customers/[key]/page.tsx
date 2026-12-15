@@ -29,7 +29,7 @@ function Event({ e, sym }: { e: TimelineEvent; sym: string }) {
             {e.fromAd ? "Messaged on WhatsApp from an ad" : "Messaged on WhatsApp"}
             {e.fromAd && e.adHeadline ? <span className="font-normal text-muted-foreground"> · {e.adHeadline}</span> : null}
           </p>
-          {e.text ? <p className="text-muted-foreground italic">“{e.text}”</p> : <p className="text-xs text-muted-foreground">Text removed after 90 days</p>}
+          {e.text ? <p className="text-muted-foreground italic">“{e.text}”</p> : <p className="text-xs text-muted-foreground">No text</p>}
         </>
       );
     case "bill":
@@ -66,7 +66,7 @@ function Event({ e, sym }: { e: TimelineEvent; sym: string }) {
       return (
         <>
           <p className="font-medium">
-            {e.result === "WHATSAPP_SENT" ? `${KIND_WORD[e.kind] === "enquiry" ? "WhatsApp" : `${KIND_WORD[e.kind][0].toUpperCase()}${KIND_WORD[e.kind].slice(1)} reminder`} sent on WhatsApp` : `Called (${KIND_WORD[e.kind]}): ${RESULT_TEXT[e.result]}`}
+            {e.result === "WHATSAPP_SENT" ? `${KIND_WORD[e.kind] === "enquiry" ? "WhatsApp" : `${KIND_WORD[e.kind][0].toUpperCase()}${KIND_WORD[e.kind].slice(1)} reminder`} sent on WhatsApp` : `${e.viaChat ? "On WhatsApp" : "Called"} (${KIND_WORD[e.kind]}): ${RESULT_TEXT[e.result]}`}
             {e.followUpOn && e.result !== "NOT_INTERESTED" ? <span className="font-normal text-muted-foreground"> · {e.result === "COMING" ? "coming" : "next call"} {formatDate(e.followUpOn)}</span> : null}
             <span className="font-normal text-muted-foreground"> · by {e.byName}</span>
           </p>

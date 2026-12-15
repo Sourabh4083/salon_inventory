@@ -367,7 +367,7 @@ export type TimelineEvent =
   | { type: "bill"; at: string; billId: string; billNumber: string; total: string | null; items: string[]; balanceDue: string }
   | { type: "payment"; at: string; billId: string; billNumber: string; amount: string | null }
   | { type: "added"; at: string; kind: EnquiryKind; interest: string | null; byName: string | null }
-  | { type: "call"; at: string; kind: EnquiryKind; result: CallResult; note: string | null; byName: string; followUpOn: string | null };
+  | { type: "call"; at: string; kind: EnquiryKind; result: CallResult; note: string | null; byName: string; followUpOn: string | null; viaChat: boolean };
 
 export type CustomerProfileDTO = {
   id: string;
@@ -451,6 +451,7 @@ export async function getCustomerProfile(key: string, actor: SessionUser): Promi
         note: c.note,
         byName: c.calledBy.name,
         followUpOn: c.followUpOn?.toISOString() ?? null,
+        viaChat: c.viaChat,
       })),
     ),
   ]

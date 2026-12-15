@@ -1,8 +1,8 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 
 /**
- * Incoming WhatsApp messages from Meta's WhatsApp Cloud API (receive-only, free). Meta POSTs
- * a JSON body to /api/whatsapp/webhook for every message the shop's number receives.
+ * What Meta's WhatsApp Cloud API webhook sends to /api/whatsapp/webhook: messages the shop's
+ * number receives, receipts for our replies, replies typed on the shop's phone and older chats.
  * A message sent from a Click-to-WhatsApp ad carries a `referral` with the ad's id and headline:
  * that is how the app tells "came from an ad" from "messaged by themselves".
  * Pure functions only, so they are easy to test with sample payloads.
@@ -18,6 +18,10 @@ export type IncomingMessage = {
   at: Date;
   /** The text (or a short label for photos, voice notes, ...), cut to 500 characters. */
   text: string | null;
+  /** text, image, audio, video, document, sticker, location, ... */
+  type: string;
+  /** Meta's id for a photo / voice note / file, and its file type. */
+  media: { id: string; mime: string | null } | null;
   fromAd: boolean;
   ad: { id: string | null; headline: string | null; url: string | null; ctwaClid: string | null } | null;
 };
@@ -29,7 +33,7 @@ const str = (v: unknown): string | null => (typeof v === "string" && v.trim() ? 
 
 const TEXT_MAX = 500;
 
-/** Media is never downloaded; the timeline just says what kind of message it was. */
+/** The timeline's word for a message without text. */
 const MEDIA_LABEL: Record<string, string> = {
   image: "[Photo]",
   video: "[Video]",
@@ -40,6 +44,16 @@ const MEDIA_LABEL: Record<string, string> = {
   contacts: "[Contact card]",
   reaction: "[Reaction]",
 };
+
+const MEDIA_TYPES = new Set(["image", "video", "audio", "document", "sticker"]);
+
+function messageMedia(m: Obj): { id: string; mime: string | null } | null {
+  const type = str(m.type) ?? "";
+  if (!MEDIA_TYPES.has(type)) return null;
+  const media = obj(m[type]);
+  const id = str(media?.id);
+  return id ? { id, mime: str(media?.mime_type) } : null;
+}
 
 function messageText(m: Obj): string | null {
   const type = str(m.type) ?? "";
@@ -87,6 +101,8 @@ export function parseWebhook(body: unknown, onlyPhoneNumberId?: string | null): 
           name: names.get(from) ?? null,
           at: Number.isFinite(seconds) && seconds > 0 ? new Date(seconds * 1000) : new Date(),
           text: messageText(m),
+          type: str(m.type) ?? "text",
+          media: messageMedia(m),
           // "post" = tapped from an ordinary (not paid) post; only "ad" counts as an ad.
           fromAd: str(referral?.source_type) === "ad",
           ad: referral
@@ -97,6 +113,100 @@ export function parseWebhook(body: unknown, onlyPhoneNumberId?: string | null): 
     }
   }
   return out.sort((a, b) => a.at.getTime() - b.at.getTime());
+}
+
+/** A delivery receipt for a message we sent: sent → delivered → read, or failed. */
+export type StatusUpdate = { waMessageId: string; status: "SENT" | "DELIVERED" | "READ" | "FAILED"; at: Date; error: string | null };
+
+/**
+ * A message the shop sent that this app did not send: typed in the WhatsApp Business app on the
+ * phone (a Coexistence "echo"), or an older message from the one-time history import.
+ */
+export type OtherMessage = {
+  id: string;
+  /** The customer's number. */
+  customer: string;
+  direction: "IN" | "OUT";
+  at: Date;
+  text: string | null;
+  type: string;
+  media: { id: string; mime: string | null } | null;
+  /** For history: how far our old message got (READ, DELIVERED, ...). */
+  status: string | null;
+};
+
+export type WebhookEvents = { messages: IncomingMessage[]; statuses: StatusUpdate[]; echoes: OtherMessage[]; history: OtherMessage[] };
+
+const STATUS: Record<string, StatusUpdate["status"]> = { sent: "SENT", delivered: "DELIVERED", read: "READ", failed: "FAILED" };
+
+function when(v: unknown): Date {
+  const seconds = Number(v);
+  return Number.isFinite(seconds) && seconds > 0 ? new Date(seconds * 1000) : new Date();
+}
+
+function otherMessage(m: Obj, customer: string, direction: "IN" | "OUT", status: string | null): OtherMessage | null {
+  const id = str(m.id);
+  if (!id || customer.length < 10) return null;
+  return { id, customer, direction, at: when(m.timestamp), text: messageText(m), type: str(m.type) ?? "text", media: messageMedia(m), status };
+}
+
+/**
+ * Everything the inbox needs from one webhook body: customer messages, receipts for our
+ * messages, replies typed on the shop's phone, and the one-time import of older chats.
+ */
+export function parseWebhookEvents(body: unknown, onlyPhoneNumberId?: string | null): WebhookEvents {
+  const events: WebhookEvents = { messages: parseWebhook(body, onlyPhoneNumberId), statuses: [], echoes: [], history: [] };
+  const root = obj(body);
+  if (!root || root.object !== "whatsapp_business_account") return events;
+  for (const entry of arr(root.entry)) {
+    for (const change of arr(obj(entry)?.changes)) {
+      const c = obj(change);
+      const value = obj(c?.value);
+      if (!value) continue;
+      const metadata = obj(value.metadata);
+      if (onlyPhoneNumberId && str(metadata?.phone_number_id) !== onlyPhoneNumberId) continue;
+      const field = str(c?.field);
+      if (field === "messages") {
+        for (const status of arr(value.statuses)) {
+          const s = obj(status);
+          const id = str(s?.id);
+          const st = STATUS[str(s?.status) ?? ""];
+          if (!s || !id || !st) continue;
+          const err = obj(arr(s.errors)[0]);
+          const error = err ? (str(obj(err.error_data)?.details) ?? str(err.message) ?? str(err.title) ?? `Error ${String(err.code ?? "")}`.trim()) : null;
+          events.statuses.push({ waMessageId: id, status: st, at: when(s.timestamp), error });
+        }
+      } else if (field === "smb_message_echoes") {
+        for (const echo of arr(value.message_echoes)) {
+          const m = obj(echo);
+          const to = str(m?.to)?.replace(/\D/g, "") ?? "";
+          const msg = m ? otherMessage(m, to, "OUT", null) : null;
+          if (msg) events.echoes.push(msg);
+        }
+      } else if (field === "history") {
+        const business = str(metadata?.display_phone_number)?.replace(/\D/g, "") ?? "";
+        for (const chunk of arr(value.history)) {
+          for (const thread of arr(obj(chunk)?.threads)) {
+            const t = obj(thread);
+            const customer = str(t?.id)?.replace(/\D/g, "") ?? "";
+            for (const message of arr(t?.messages)) {
+              const m = obj(message);
+              if (!m) continue;
+              const from = str(m.from)?.replace(/\D/g, "") ?? "";
+              const direction = from && from !== customer && (!business || from === business) ? "OUT" : "IN";
+              const msg = otherMessage(m, customer, direction, str(obj(m.history_context)?.status)?.toUpperCase() ?? null);
+              if (msg) events.history.push(msg);
+            }
+          }
+        }
+      }
+    }
+  }
+  const byTime = (a: { at: Date }, b: { at: Date }) => a.at.getTime() - b.at.getTime();
+  events.statuses.sort(byTime);
+  events.echoes.sort(byTime);
+  events.history.sort(byTime);
+  return events;
 }
 
 /**

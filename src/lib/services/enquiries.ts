@@ -37,6 +37,8 @@ export type EnquiryCallDTO = {
   followUpOn: string | null;
   calledAt: string;
   calledByName: string;
+  /** Set from a WhatsApp chat rather than a phone call. */
+  viaChat: boolean;
 };
 
 export type EnquiryDTO = {
@@ -109,6 +111,7 @@ function toEnquiryDTO(e: EnquiryRow): EnquiryDTO {
       followUpOn: c.followUpOn?.toISOString() ?? null,
       calledAt: c.calledAt.toISOString(),
       calledByName: c.calledBy.name,
+      viaChat: c.viaChat,
     })),
   };
 }
@@ -377,7 +380,7 @@ export async function logWhatsappSent(enquiryId: string, actor: SessionUser, now
   return toEnquiryDTO(updated);
 }
 
-export async function logCall(input: CallLogData, actor: SessionUser, now = new Date()): Promise<EnquiryDTO> {
+export async function logCall(input: CallLogData, actor: SessionUser, now = new Date(), opts: { viaChat?: boolean } = {}): Promise<EnquiryDTO> {
   assertCan(actor);
   const today = startOfDay(now);
   if (input.date && input.date < today) throw new AppError("The date cannot be in the past.");
@@ -395,13 +398,13 @@ export async function logCall(input: CallLogData, actor: SessionUser, now = new 
     const existing = await tx.enquiry.findUnique({ where: { id: input.enquiryId } });
     if (!existing) throw new AppError("Enquiry not found.", "NOT_FOUND");
     if (!OPEN_STATUSES.includes(existing.status)) throw new AppError("This enquiry is already closed.");
-    await tx.enquiryCall.create({ data: { enquiryId: existing.id, result: input.result, note: input.note, followUpOn, calledById: actor.id, calledAt: now } });
+    await tx.enquiryCall.create({ data: { enquiryId: existing.id, result: input.result, note: input.note, followUpOn, calledById: actor.id, calledAt: now, viaChat: opts.viaChat ?? false } });
     const enquiry = await tx.enquiry.update({ where: { id: existing.id }, data, include: enquiryInclude });
     await recordAudit(tx, {
       action: "ENQUIRY_CALL_LOGGED",
       entityType: "Enquiry",
       entityId: existing.id,
-      summary: `Called ${label(enquiry)}: ${RESULT_TEXT[input.result]}`,
+      summary: `${opts.viaChat ? "On WhatsApp with" : "Called"} ${label(enquiry)}: ${RESULT_TEXT[input.result]}`,
       actorId: actor.id,
     });
     return enquiry;

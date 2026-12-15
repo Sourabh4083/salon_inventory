@@ -2,7 +2,7 @@
 
 import { useId, useState, useTransition } from "react";
 import { toast } from "sonner";
-import { BellRing, CalendarCheck, CheckCheck, Repeat, ChevronDown, ChevronUp, ChevronRight, LoaderCircle, MessageCircle, Pencil, Phone, PhoneCall, PhoneMissed, PhoneOff, Plus, Send, Store, UserRound } from "lucide-react";
+import { BellRing, CalendarCheck, CheckCheck, ChevronDown, ChevronRight, ChevronUp, LoaderCircle, MessageCircle, MessagesSquare, Pencil, Phone, PhoneCall, PhoneMissed, PhoneOff, Plus, Repeat, Send, Store, UserRound } from "lucide-react";
 import { addNumbersAction, logCallAction, markVisitedAction, updateEnquiryAction, whatsappSentAction } from "@/app/actions/enquiries";
 import { CALLS_SOURCES, SOURCE_LABEL } from "@/lib/customer-labels";
 import { fillMessage, whatsappMessageLink, type MessageTemplates } from "@/lib/customer-messages";
@@ -495,6 +495,11 @@ function EnquiryRow({
               </Button>
             </>
           ) : null}
+          {key && (e.source === "WHATSAPP_AD" || e.source === "WHATSAPP_ORGANIC") ? (
+            <Button size="lg" variant="outline" className="h-11 text-emerald-700 dark:text-emerald-400" render={<Link href={`/inbox?phone=${key}`} />}>
+              <MessagesSquare /> Open chat
+            </Button>
+          ) : null}
           {reminder && isOpen ? null : (
             <Button size="icon-lg" variant="ghost" className="size-11 text-emerald-700 dark:text-emerald-400" render={<a href={whatsappLink(e.phone)} target="_blank" rel="noreferrer" />} aria-label="Open in WhatsApp">
               <MessageCircle />
@@ -520,7 +525,10 @@ function EnquiryRow({
             <ol className="mt-2 space-y-1.5 border-l-2 pl-3 text-xs">
               {e.calls.map((c) => (
                 <li key={c.id}>
-                  <span className="font-medium">{RESULT_TEXT[c.result]}</span>
+                  <span className="font-medium">
+                    {c.viaChat ? "On WhatsApp: " : ""}
+                    {RESULT_TEXT[c.result]}
+                  </span>
                   {c.followUpOn && c.result !== "NOT_INTERESTED" ? <span> · {c.result === "WHATSAPP_SENT" ? "call again " : ""}{formatDate(c.followUpOn)}</span> : null}
                   <span className="text-muted-foreground">
                     {" "}

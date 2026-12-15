@@ -55,7 +55,5 @@ export const CUSTOMER_VIEW_LABEL: Record<CustomerView, string> = {
 export const LOST_AFTER_DAYS = 60;
 /** Servicing/replacement due within this many days shows under "Due". */
 export const DUE_WITHIN_DAYS = 7;
-/** WhatsApp message text is wiped after this many days; the count and ad stay for reports. */
-export const MESSAGE_TEXT_KEEP_DAYS = 90;
 /** A WhatsApp-sent reminder is followed up by a call this many days later if they don't come. */
 export const WHATSAPP_FOLLOW_UP_DAYS = 2;

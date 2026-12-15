@@ -109,7 +109,7 @@ ledger, money is handled in integer paise, and all permissions are enforced on t
   to Calls. Replies and reminders go out through `wa.me` links with the text already typed (Servicing
   due, Replacement due, We miss you, Payment reminder; editable in Settings), so staff press Send in
   WhatsApp. Sending a servicing reminder is noted on Calls and the follow-up call moves 2 days on;
-  "Send today's reminders" walks through everyone due. Message text is kept for 90 days.
+  "Send today's reminders" walks through everyone due. WhatsApp chats are kept for good.
 - **Employees**: staff records, masked Aadhaar number, document uploads (JPG, PNG, WebP or PDF up to
   4 MB, stored in PostgreSQL), monthly salary, salary payment log and cash advances.
 - **Attendance**: a day list (Present, Holiday, Absent; Half day under More) with an All present
@@ -301,7 +301,11 @@ Copy `.env.example` to `.env`. The file is git-ignored; never commit secrets.
 | `EMBEDDED_PG_PORT` | no | Port for the embedded development database (default 5433) |
 | `WHATSAPP_VERIFY_TOKEN` | no | Any secret word; typed into Meta when saving the webhook. With `WHATSAPP_APP_SECRET` it turns WhatsApp intake on |
 | `WHATSAPP_APP_SECRET` | no | Meta app's App Secret; every incoming webhook must be signed with it |
-| `WHATSAPP_PHONE_NUMBER_ID` | no | Only accept messages to this WhatsApp number (Meta's Phone number ID) |
+| `WHATSAPP_PHONE_NUMBER_ID` | no | Only accept messages to this WhatsApp number (Meta's Phone number ID); replies are sent from it |
+| `WHATSAPP_ACCESS_TOKEN` | no | Permanent System User token (`whatsapp_business_messaging` + `whatsapp_business_management`). Turns on replying from the WhatsApp inbox |
+| `WHATSAPP_BUSINESS_ACCOUNT_ID` | no | The WhatsApp Business Account id, used to load approved templates |
+| `META_AD_ACCOUNT_ID` | no | The Meta ad account id (digits, `act_` optional). With a token that has `ads_read`, the Campaigns page shows campaign names and spend from Meta |
+| `CRON_SECRET` | no | Turns on the 11 AM / 8 PM owner lead summary (`/api/cron/lead-summary`, run by Vercel Cron from `vercel.json`). Needs the approved `lead_summary` utility template: `{{1}} lead summary ({{2}}): {{3}}. Please open the app to reply to anyone waiting.` |
 
 Generate a session secret with:
 

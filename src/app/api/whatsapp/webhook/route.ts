@@ -1,9 +1,9 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { parseWebhook, verifySignature, whatsappConfig } from "@/lib/whatsapp-webhook";
-import { saveIncomingMessages } from "@/lib/services/whatsapp";
+import { parseWebhookEvents, verifySignature, whatsappConfig } from "@/lib/whatsapp-webhook";
+import { saveWebhookEvents } from "@/lib/services/whatsapp";
 
 /**
- * Meta WhatsApp Cloud API webhook (receive-only). Public: Meta calls it without a login,
+ * Meta WhatsApp Cloud API webhook: customer messages, receipts, phone replies, history. Public: Meta calls it without a login,
  * so every POST must carry Meta's signature made with our app secret.
  * Off (404) until WHATSAPP_VERIFY_TOKEN and WHATSAPP_APP_SECRET are set.
  */
@@ -41,7 +41,7 @@ export async function POST(request: NextRequest) {
   }
 
   try {
-    const result = await saveIncomingMessages(parseWebhook(body, config.phoneNumberId));
+    const result = await saveWebhookEvents(parseWebhookEvents(body, config.phoneNumberId));
     return NextResponse.json({ ok: true, ...result });
   } catch (err) {
     // A 500 makes Meta deliver it again later; duplicates are skipped by the message id.

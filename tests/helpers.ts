@@ -6,6 +6,9 @@ import type { Role } from "@/generated/prisma/enums";
 /** Wipes all tables (order matters because of foreign keys) and resets the number sequences. */
 export async function resetDatabase() {
   await prisma.auditLog.deleteMany();
+  await prisma.metaAd.deleteMany();
+  await prisma.chatMessage.deleteMany();
+  await prisma.chat.deleteMany();
   await prisma.customerContact.deleteMany();
   await prisma.customer.deleteMany();
   await prisma.enquiryCall.deleteMany();
