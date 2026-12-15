@@ -8,6 +8,7 @@ import { billForViewer, getBill, getOriginalBillSummary, getShareLinkExpiry, may
 import { can } from "@/lib/permissions";
 import { formatDate, formatDateTime, formatMoney } from "@/lib/format";
 import { getBillReminderNote } from "@/lib/services/service-reminders";
+import { phoneKey } from "@/lib/phone";
 import { PageHeader } from "@/components/app/page-header";
 import { BillReceipt } from "@/components/app/bill-receipt";
 import { BillDetailActions } from "@/components/app/bill-detail-actions";
@@ -23,6 +24,7 @@ export default async function BillDetailPage({ params, searchParams }: { params:
   const [settings, found] = await Promise.all([getSettings(), getBill(id)]);
   if (!found) notFound();
   const bill = billForViewer(found, user.role);
+  const customerKey = phoneKey(bill.customerPhone);
   const [original, shareExpiresAt, reminder] = await Promise.all([
     bill.editedAt ? getOriginalBillSummary(bill.id) : null,
     user.role === "OWNER" ? getShareLinkExpiry(bill.id) : null,
@@ -58,11 +60,13 @@ export default async function BillDetailPage({ params, searchParams }: { params:
             <BellRing className="mt-0.5 size-4.5 shrink-0 text-primary" />
             <span>
               {reminder.countedAsService
-                ? `Counted as a servicing visit. ${reminder.serviceOn ? `Next servicing call on ${formatDate(reminder.serviceOn)}` : `Next call is for the replacement${reminder.replaceOn ? ` on ${formatDate(reminder.replaceOn)}` : ""}`}.`
-                : `Added to Calls: servicing call on ${reminder.serviceOn ? formatDate(reminder.serviceOn) : "-"}${reminder.replaceOn ? `, replacement on ${formatDate(reminder.replaceOn)} (same card)` : ""}.`}{" "}
-              <Link href="/calls?tab=later" className="font-medium text-primary hover:underline">
-                See Calls › Call later
-              </Link>
+                ? `Counted as a servicing visit. ${reminder.serviceOn ? `Next servicing reminder on ${formatDate(reminder.serviceOn)}` : `Next reminder is for the replacement${reminder.replaceOn ? ` on ${formatDate(reminder.replaceOn)}` : ""}`}.`
+                : `WhatsApp servicing reminder on ${reminder.serviceOn ? formatDate(reminder.serviceOn) : "-"}${reminder.replaceOn ? `, replacement reminder on ${formatDate(reminder.replaceOn)}` : ""}.`}{" "}
+              {customerKey && can(user.role, "customer.view") ? (
+                <Link href={`/customers/${customerKey}`} className="font-medium text-primary hover:underline">
+                  See customer
+                </Link>
+              ) : null}
             </span>
           </p>
         ) : null}
