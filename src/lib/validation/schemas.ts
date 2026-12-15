@@ -681,6 +681,11 @@ export const messageTemplatesSchema = z.object({
   missYou: messageText,
 });
 export type MessageTemplatesInput = z.input<typeof messageTemplatesSchema>;
+
+/** The text sent with a bill on WhatsApp; empty goes back to the built-in text. It must keep {link}. */
+export const billMessageSchema = z.object({
+  text: optionalText(2000).refine((v) => v === null || v.includes("{link}"), { message: "Keep {link} in the text, so the customer gets their bill." }),
+});
 export type MessageTemplatesData = z.output<typeof messageTemplatesSchema>;
 
 // ---- Attendance ----

@@ -2,6 +2,7 @@ import { cache } from "react";
 import { prisma } from "@/lib/db";
 import { DEFAULT_LOW_STOCK_THRESHOLD } from "@/lib/stock-status";
 import { DEFAULT_MESSAGES, MESSAGE_KINDS, type MessageKind, type MessageTemplates } from "@/lib/customer-messages";
+import { DEFAULT_BILL_MESSAGE } from "@/lib/bill-message";
 
 export type BusinessSettingsData = {
   businessName: string;
@@ -78,6 +79,23 @@ export async function getMessageTemplates(): Promise<{ templates: MessageTemplat
     templates: Object.fromEntries(MESSAGE_KINDS.map((k) => [k, stored[k] ?? DEFAULT_MESSAGES[k]])) as MessageTemplates,
     custom: Object.fromEntries(MESSAGE_KINDS.map((k) => [k, stored[k] !== null])) as Record<MessageKind, boolean>,
   };
+}
+
+/** The text sent with a bill on WhatsApp (Settings), or the built-in one. */
+export async function getBillMessage(): Promise<string> {
+  await getSettings();
+  const row = await prisma.businessSettings.findUnique({ where: { id: "default" }, select: { billMessage: true } });
+  return row?.billMessage ?? DEFAULT_BILL_MESSAGE;
+}
+
+/** An empty box (null), or the built-in text itself, goes back to the built-in text. */
+export async function setBillMessage(text: string | null, actorId: string) {
+  await getSettings();
+  const keep = text && text.replace(/\r\n/g, "\n") !== DEFAULT_BILL_MESSAGE ? text.replace(/\r\n/g, "\n") : null;
+  await prisma.businessSettings.update({ where: { id: "default" }, data: { billMessage: keep } });
+  await prisma.auditLog.create({
+    data: { action: "MESSAGES_UPDATED", entityType: "BusinessSettings", entityId: "default", summary: "WhatsApp bill message updated", actorId },
+  });
 }
 
 /** An empty box (null) goes back to the built-in wording. */

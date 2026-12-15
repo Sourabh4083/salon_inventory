@@ -17,7 +17,8 @@ import {
   type OwnerNamesInput,
   type OwnerWithdrawalInput,
 } from "@/lib/validation/schemas";
-import { setMessageTemplates, setOwnerNames, updateSettings, type BusinessSettingsData } from "@/lib/services/settings";
+import { setBillMessage, setMessageTemplates, setOwnerNames, updateSettings, type BusinessSettingsData } from "@/lib/services/settings";
+import { billMessageSchema } from "@/lib/validation/schemas";
 import { addOwnerWithdrawal, deleteCashDeposit, deleteOwnerWithdrawal, moveCashToBank, setBalances } from "@/lib/services/cashbook";
 
 /** Owner: types what is in the drawer and the bank now; the running balances restart from there. */
@@ -110,6 +111,20 @@ export async function setMessageTemplatesAction(input: MessageTemplatesInput): P
     const parsed = messageTemplatesSchema.safeParse(input);
     if (!parsed.success) return { ok: false, error: "Please fix the highlighted fields.", fieldErrors: fieldErrors(parsed.error) };
     await setMessageTemplates(parsed.data, user.id);
+    revalidatePath("/", "layout");
+    return { ok: true, data: undefined };
+  } catch (err) {
+    return toActionError(err);
+  }
+}
+
+/** Owner: the text sent with a bill on WhatsApp. */
+export async function setBillMessageAction(input: { text: string }): Promise<ActionResult> {
+  try {
+    const user = await requirePermission("settings.manage");
+    const parsed = billMessageSchema.safeParse(input);
+    if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message ?? "Please fix the text.", fieldErrors: fieldErrors(parsed.error) };
+    await setBillMessage(parsed.data.text, user.id);
     revalidatePath("/", "layout");
     return { ok: true, data: undefined };
   } catch (err) {

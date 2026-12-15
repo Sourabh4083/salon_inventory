@@ -445,6 +445,8 @@ model BusinessSettings {
   paymentMessage    String?
   /// The second replacement message, sent 15 days after the first.
   replaceAgainMessage String?
+  /// The text sent with a bill on WhatsApp, with {items}, {total}, {link}, ... filled in per bill. Null = built-in text.
+  billMessage         String?
   updatedAt         DateTime  @updatedAt @db.Timestamptz(3)
 }
 

@@ -3,7 +3,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { ArrowLeft, BellRing, CheckCircle2 } from "lucide-react";
 import { requirePermissionPage } from "@/lib/auth/guards";
-import { getSettings } from "@/lib/services/settings";
+import { getBillMessage, getSettings } from "@/lib/services/settings";
 import { billForViewer, getBill, getOriginalBillSummary, getShareLinkExpiry, mayDeletePayment } from "@/lib/services/billing";
 import { can } from "@/lib/permissions";
 import { formatDate, formatDateTime, formatMoney } from "@/lib/format";
@@ -21,7 +21,7 @@ export const metadata: Metadata = { title: "Bill" };
 export default async function BillDetailPage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ new?: string }> }) {
   const user = await requirePermissionPage("bill.view");
   const [{ id }, { new: isNew }] = await Promise.all([params, searchParams]);
-  const [settings, found] = await Promise.all([getSettings(), getBill(id)]);
+  const [settings, found, billMessage] = await Promise.all([getSettings(), getBill(id), getBillMessage()]);
   if (!found) notFound();
   const bill = billForViewer(found, user.role);
   const customerKey = phoneKey(bill.customerPhone);
@@ -81,7 +81,7 @@ export default async function BillDetailPage({ params, searchParams }: { params:
             Cancelled {bill.cancelledAt ? formatDateTime(bill.cancelledAt) : ""} by {bill.cancelledByName ?? "owner"}: {bill.cancelReason}. Product stock was restored.
           </p>
         ) : null}
-        <BillDetailActions bill={bill} role={user.role} currencySymbol={settings.currencySymbol} businessName={settings.businessName} shareExpiresAt={shareExpiresAt} />
+        <BillDetailActions bill={bill} role={user.role} currencySymbol={settings.currencySymbol} businessName={settings.businessName} billMessage={billMessage} shareExpiresAt={shareExpiresAt} />
       </div>
 
       {showPayments ? (
