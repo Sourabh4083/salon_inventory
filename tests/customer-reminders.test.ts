@@ -15,6 +15,7 @@ let owner: SessionUser;
 let manager: SessionUser;
 let wigId: string;
 let glueId: string;
+let wigCat: string;
 
 const PHONE = "98765 43210";
 const KEY = "9876543210";
@@ -24,6 +25,7 @@ beforeEach(async () => {
   owner = s.owner;
   manager = s.manager;
   const wigs = await createCategoryRow("Wig");
+  wigCat = wigs.id;
   await setCategoryNeedsService(wigs.id, true, owner);
   wigId = (await createProduct(productCreateSchema.parse({ name: "Lace Wig", categoryId: wigs.id, startingQuantity: 20, sellingPrice: "9000" }), owner)).id;
   glueId = (await createProduct(productCreateSchema.parse({ name: "Glue", categoryId: s.category.id, startingQuantity: 50, sellingPrice: "300" }), owner)).id;
@@ -210,5 +212,85 @@ describe("payment and we-miss-you texts", () => {
     const p = await profile();
     expect(p.paymentMsgAt).not.toBeNull();
     expect(p.missYouMsgAt).not.toBeNull();
+  });
+});
+
+describe("Needs servicing switch in Settings", () => {
+  const card = () => prisma.enquiry.findFirst({ where: { phoneKey: KEY, kind: { in: ["SERVICE", "REPLACE"] } }, orderBy: { createdAt: "desc" } });
+  const today = () => startOfDayInZone(new Date());
+
+  it("turning off stops every reminder, also one already sent; turning on again brings it back", async () => {
+    const bill = await sell(wigId);
+    await passDays(25);
+    await logReminderSent((await card())!.id, manager);
+    await passDays(25);
+    expect(await due()).toHaveLength(1);
+
+    const off = await setCategoryNeedsService(wigCat, false, owner);
+    expect(off.removedCalls).toBe(1);
+    expect(await card()).toMatchObject({ status: "STOPPED", nextCallOn: null });
+    expect(await due()).toHaveLength(0);
+    expect((await profile()).reminder).toBeNull();
+    expect((await profile()).timeline.some((t) => t.type === "call")).toBe(true); // the sent text stays in history
+
+    const on = await setCategoryNeedsService(wigCat, true, owner);
+    expect(on.addedReminders).toBe(1);
+    // 50 days after buying: the 50-day servicing date is today
+    expect(await card()).toMatchObject({ kind: "SERVICE", status: "CALL_BACK", sourceBillId: bill.id, nextCallOn: today() });
+    expect(await due()).toHaveLength(1);
+  });
+
+  it("turning on adds past buyers on their next 25-day date, counted from their last visit", async () => {
+    await setCategoryNeedsService(wigCat, false, owner);
+    await sell(wigId);
+    await passDays(60);
+    expect(await card()).toBeNull();
+
+    await setCategoryNeedsService(wigCat, true, owner);
+    // 60 days after buying: dates were 25, 50, 75 -> due in 15 days
+    expect(await card()).toMatchObject({ kind: "SERVICE", nextCallOn: addDaysInZone(today(), 15) });
+    expect(await due()).toHaveLength(0);
+
+    await prisma.enquiry.deleteMany();
+    await sell(glueId); // a visit today
+    await passDays(10);
+    await setCategoryNeedsService(wigCat, false, owner);
+    await setCategoryNeedsService(wigCat, true, owner);
+    expect(await card()).toMatchObject({ kind: "SERVICE", nextCallOn: addDaysInZone(today(), 15) });
+  });
+
+  it("a wig 9 months old gets the replacement now; older than 9 months + 15 days is skipped", async () => {
+    await setCategoryNeedsService(wigCat, false, owner);
+    await sell(wigId);
+    await passDays(280); // about 9 months and a week
+    await setCategoryNeedsService(wigCat, true, owner);
+    expect(await card()).toMatchObject({ kind: "REPLACE", nextCallOn: today() });
+    expect((await due())[0].reminder).toMatchObject({ kind: "REPLACE", text: "replace", isDue: true });
+
+    await prisma.enquiry.deleteMany();
+    await setCategoryNeedsService(wigCat, false, owner);
+    await passDays(20);
+    await setCategoryNeedsService(wigCat, true, owner);
+    expect(await card()).toBeNull();
+  });
+
+  it("does not add again when a reminder is going, the round is finished, or for other products", async () => {
+    await sell(wigId);
+    await sell(glueId, "91111 22222", "Asha");
+    const other = await createCategoryRow("Tape");
+    expect((await setCategoryNeedsService(other.id, true, owner)).addedReminders).toBe(0);
+    expect(await prisma.enquiry.count()).toBe(1);
+
+    await prisma.enquiry.updateMany({ data: { status: "FINISHED", nextCallOn: null } });
+    await setCategoryNeedsService(wigCat, false, owner);
+    expect((await setCategoryNeedsService(wigCat, true, owner)).addedReminders).toBe(0);
+  });
+
+  it("someone who gets servicing done elsewhere only gets the replacement", async () => {
+    await sell(wigId);
+    await edit(true);
+    await setCategoryNeedsService(wigCat, false, owner);
+    await setCategoryNeedsService(wigCat, true, owner);
+    expect(await prisma.enquiry.findMany({ where: { status: "CALL_BACK" } })).toMatchObject([{ kind: "REPLACE" }]);
   });
 });

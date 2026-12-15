@@ -33,8 +33,13 @@ export function CategoryManager({ categories }: { categories: { id: string; name
       const res = await setCategoryNeedsServiceAction({ id: c.id, needsService: !c.needsService });
       setSavingId(null);
       if (!res.ok) return void toast.error(res.error);
-      toast.success(res.data.needsService ? `"${c.name}" buyers will be added to Calls for servicing` : `No more servicing calls for "${c.name}"`, {
-        description: res.data.removedCalls ? res.data.removedCalls === 1 ? "1 call not yet made was removed from Calls." : `${res.data.removedCalls} calls not yet made were removed from Calls.` : undefined,
+      const n = res.data.needsService ? res.data.addedReminders : res.data.removedCalls;
+      toast.success(res.data.needsService ? `"${c.name}" buyers will get servicing reminders on the Customers page` : `No more servicing reminders for "${c.name}"`, {
+        description: n
+          ? res.data.needsService
+            ? `${n} ${n === 1 ? "customer" : "customers"} who bought it in the last 9 months added.`
+            : `${n} ${n === 1 ? "customer's reminders" : "customers' reminders"} stopped.`
+          : undefined,
       });
     });
   };

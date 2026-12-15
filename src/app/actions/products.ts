@@ -134,14 +134,14 @@ export async function quickSearchProductsAction(query: string): Promise<ActionRe
   }
 }
 
-export async function setCategoryNeedsServiceAction(input: { id: string; needsService: boolean }): Promise<ActionResult<{ id: string; needsService: boolean; removedCalls: number }>> {
+export async function setCategoryNeedsServiceAction(input: { id: string; needsService: boolean }): Promise<ActionResult<{ id: string; needsService: boolean; removedCalls: number; addedReminders: number }>> {
   try {
     const user = await requirePermission("category.manage");
     if (typeof input?.id !== "string" || typeof input.needsService !== "boolean") return { ok: false, error: "Something went wrong. Please try again." };
     const category = await setCategoryNeedsService(input.id, input.needsService, user);
     revalidatePath("/settings");
     revalidatePath("/calls");
-    return { ok: true, data: { id: category.id, needsService: category.needsService, removedCalls: category.removedCalls } };
+    return { ok: true, data: { id: category.id, needsService: category.needsService, removedCalls: category.removedCalls, addedReminders: category.addedReminders } };
   } catch (err) {
     return toActionError(err);
   }

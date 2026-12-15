@@ -65,6 +65,8 @@ enum EnquiryStatus {
   VISITED
   /// Reminders only: the last replacement message was sent, nothing more is sent for that purchase.
   FINISHED
+  /// Reminders only: stopped because its category no longer needs servicing (Settings).
+  STOPPED
 }
 
 /// Why a number is on the Calls page.

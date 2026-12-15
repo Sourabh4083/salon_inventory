@@ -230,7 +230,7 @@ describe("cancelling and editing the bill", () => {
 });
 
 describe("turning a category off", () => {
-  it("removes calls nobody has made yet for bills with only that category, keeps the rest", async () => {
+  it("stops reminders for bills with only that category (already-sent ones stay in history), keeps the rest", async () => {
     const gels = await createCategoryRow("Hair System");
     await setCategoryNeedsService(gels.id, true, owner);
     const gelId = (await createProduct(productCreateSchema.parse({ name: "Hair Gel", categoryId: gels.id, startingQuantity: 20, sellingPrice: "200" }), owner)).id;
@@ -242,9 +242,10 @@ describe("turning a category off", () => {
     await logCall(callLogSchema.parse({ enquiryId: svc.id, result: "NO_ANSWER" }), manager);
 
     const res = await setCategoryNeedsService(gels.id, false, owner);
-    expect(res.removedCalls).toBe(1); // the gel-only bill's card; the called customer's card stays
+    expect(res.removedCalls).toBe(2); // the gel-only card is removed; the contacted customer's card is stopped
     expect(await prisma.enquiry.count({ where: { sourceBillId: gelOnly.id } })).toBe(0);
-    expect((await prisma.enquiry.findMany({ where: { sourceBillId: called.id } })).map((e) => e.kind)).toEqual(["SERVICE"]);
+    expect(await prisma.enquiry.findMany({ where: { sourceBillId: called.id } })).toMatchObject([{ kind: "SERVICE", status: "STOPPED", nextCallOn: null }]);
+    expect(await prisma.enquiryCall.count({ where: { enquiryId: svc.id } })).toBe(1);
     const kept = await prisma.enquiry.findMany({ where: { sourceBillId: both.id } });
     expect(kept.map((e) => e.interest)).toEqual(["Lace Wig"]);
   });

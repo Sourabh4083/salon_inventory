@@ -2,7 +2,7 @@ import type { Prisma } from "@/generated/prisma/client";
 import { prisma } from "@/lib/db";
 import { recordAudit } from "@/lib/services/audit";
 import { LINKABLE_STATUSES, OPEN_STATUSES } from "@/lib/services/enquiries";
-import { addDaysInZone, addMonthsInZone } from "@/lib/timezone";
+import { addDaysInZone, addMonthsInZone, startOfDayInZone } from "@/lib/timezone";
 import { phoneKey } from "@/lib/phone";
 import { REPLACE_AFTER_MONTHS, REPLACE_AGAIN_DAYS, SERVICE_EVERY_DAYS, SERVICE_MIN_GAP_DAYS } from "@/lib/constants";
 import { endOfDay } from "@/lib/dates";
@@ -117,9 +117,10 @@ export async function updateServiceReminders(tx: Tx, bill: ReminderBill, lines: 
 }
 
 /**
- * After a category stops needing servicing: open reminders whose bill no longer has any
- * product that needs servicing are removed if nobody has called them yet (once staff have
- * talked to the customer, the entry stays). The rest get their product list refreshed.
+ * After a category stops needing servicing: every open reminder whose bill no longer has a
+ * product that needs servicing ends. One that was never sent is removed; one already sent on
+ * WhatsApp becomes STOPPED so the sent texts stay in the customer's history. The rest get their
+ * product list refreshed.
  */
 export async function pruneReminders(tx: Tx, actorId: string): Promise<{ removed: number; updated: number }> {
   const open = await tx.enquiry.findMany({
@@ -127,27 +128,104 @@ export async function pruneReminders(tx: Tx, actorId: string): Promise<{ removed
     include: { sourceBill: { select: { items: { select: { productId: true, name: true }, orderBy: { sortOrder: "asc" } } } }, _count: { select: { calls: true } } },
   });
   const remove: string[] = [];
+  const stop: string[] = [];
   let updated = 0;
   for (const e of open) {
     const names = await productsNeedingService(tx, e.sourceBill?.items ?? []);
     if (!names.length) {
-      if (e._count.calls === 0) remove.push(e.id);
+      (e._count.calls === 0 ? remove : stop).push(e.id);
     } else if (names.join(", ") !== e.interest) {
       await tx.enquiry.update({ where: { id: e.id }, data: { interest: names.join(", ") } });
       updated++;
     }
   }
   if (remove.length) await tx.enquiry.deleteMany({ where: { id: { in: remove } } });
-  if (remove.length || updated) {
+  if (stop.length) await tx.enquiry.updateMany({ where: { id: { in: stop } }, data: { status: "STOPPED", nextCallOn: null, comingOn: null } });
+  if (remove.length || stop.length || updated) {
     await recordAudit(tx, {
       action: "SERVICE_REMINDERS_REMOVED",
       entityType: "Enquiry",
-      summary: `Servicing calls tidied after a category change: ${remove.length} removed, ${updated} updated`,
-      metadata: { removedIds: remove },
+      summary: `Servicing reminders stopped after a category change: ${remove.length + stop.length} stopped, ${updated} updated`,
+      metadata: { removedIds: remove, stoppedIds: stop },
       actorId,
     });
   }
-  return { removed: remove.length, updated };
+  return { removed: remove.length + stop.length, updated };
+}
+
+/**
+ * After a category starts needing servicing: customers who bought such a product in the last
+ * 9 months + 15 days get a reminder, as if it had been on when they bought. Servicing is due on
+ * the next 25-day date (from the bill, or from their last visit 15+ days after it) that is today
+ * or later; once that would reach the replacement date it is the replacement instead, due today
+ * when the wig is already 9 months old. Skipped: customers with a reminder going, and purchases
+ * whose round is over (replacement texts finished) or that the customer said no to.
+ */
+export async function addPastBuyers(tx: Tx, actorId: string, now = new Date()): Promise<number> {
+  const today = startOfDayInZone(now);
+  const since = addDaysInZone(addMonthsInZone(now, -REPLACE_AFTER_MONTHS), -REPLACE_AGAIN_DAYS);
+  const bills = await tx.bill.findMany({
+    where: {
+      status: "COMPLETED",
+      customerPhoneKey: { not: null },
+      createdAt: { gte: since },
+      items: { some: { product: { category: { needsService: true } } } },
+    },
+    orderBy: { createdAt: "desc" },
+    select: { id: true, billNumber: true, customerName: true, customerPhone: true, customerPhoneKey: true, createdAt: true, items: { select: { productId: true, name: true }, orderBy: { sortOrder: "asc" } } },
+  });
+  const latest = new Map<string, (typeof bills)[number]>();
+  for (const b of bills) if (!latest.has(b.customerPhoneKey!)) latest.set(b.customerPhoneKey!, b);
+
+  let added = 0;
+  for (const [key, bill] of latest) {
+    const cards = await tx.enquiry.findMany({
+      where: { phoneKey: key, kind: { in: [...REMINDER_KINDS] }, OR: [{ status: { in: OPEN_STATUSES } }, { sourceBillId: bill.id }] },
+      select: { status: true, sourceBillId: true },
+    });
+    if (cards.some((c) => OPEN_STATUSES.includes(c.status) || c.status === "FINISHED" || c.status === "NOT_INTERESTED")) continue;
+    const products = await productsNeedingService(tx, bill.items);
+    if (!products.length || !bill.customerPhone) continue;
+
+    const replaceOn = replaceDueOn(bill.createdAt);
+    const lastVisit = await tx.bill.findFirst({
+      where: { status: "COMPLETED", customerPhoneKey: key, createdAt: { gte: addDaysInZone(bill.createdAt, SERVICE_MIN_GAP_DAYS), lte: now } },
+      orderBy: { createdAt: "desc" },
+      select: { createdAt: true },
+    });
+    let roundStart = lastVisit?.createdAt ?? bill.createdAt;
+    let next = serviceDueOn(roundStart);
+    while (next < today) {
+      roundStart = next;
+      next = serviceDueOn(next);
+    }
+    const elsewhere = (await tx.customer.findUnique({ where: { phoneKey: key }, select: { servicesElsewhere: true } }))?.servicesElsewhere ?? false;
+    const replace = elsewhere || next >= replaceOn;
+    await tx.enquiry.create({
+      data: {
+        kind: replace ? "REPLACE" : "SERVICE",
+        name: bill.customerName,
+        phone: bill.customerPhone,
+        phoneKey: key,
+        interest: products.join(", "),
+        status: "CALL_BACK",
+        nextCallOn: replace ? (replaceOn < today ? today : replaceOn) : next,
+        cycleStart: replace ? bill.createdAt : roundStart,
+        sourceBillId: bill.id,
+        createdById: actorId,
+      },
+    });
+    added++;
+  }
+  if (added) {
+    await recordAudit(tx, {
+      action: "SERVICE_REMINDERS_STARTED",
+      entityType: "Enquiry",
+      summary: `Servicing reminders added for ${added} past ${added === 1 ? "buyer" : "buyers"} after a category change`,
+      actorId,
+    });
+  }
+  return added;
 }
 
 export type BillReminderNote = { serviceOn: string | null; replaceOn: string | null; countedAsService: boolean };

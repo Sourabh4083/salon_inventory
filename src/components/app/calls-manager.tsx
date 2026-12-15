@@ -39,6 +39,7 @@ const STATUS_CHIP: Record<EnquiryStatus, { text: string; className: string }> = 
   VISITED: { text: "Visited", className: "bg-emerald-600 text-white dark:bg-emerald-500/30 dark:text-emerald-100" },
   NOT_INTERESTED: { text: "Not interested", className: "bg-muted text-muted-foreground" },
   FINISHED: { text: "Finished", className: "bg-muted text-muted-foreground" },
+  STOPPED: { text: "Stopped", className: "bg-muted text-muted-foreground" },
 };
 
 function StatusChip({ status }: { status: EnquiryStatus }) {
@@ -127,6 +128,8 @@ function statusLine(e: EnquiryDTO): { text: string; late?: boolean } {
       return { text: `Not interested${e.calls[0] ? ` · ${formatDate(e.calls[0].calledAt)}` : ""}` };
     case "FINISHED":
       return { text: "Reminders finished" };
+    case "STOPPED":
+      return { text: "Reminders stopped (category no longer needs servicing)" };
   }
 }
 

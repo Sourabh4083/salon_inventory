@@ -5,7 +5,7 @@ import type { MovementType, ProductStatus, Role, Unit } from "@/generated/prisma
 import { AppError } from "@/lib/errors";
 import { getSettings } from "@/lib/services/settings";
 import { recordAudit } from "@/lib/services/audit";
-import { pruneReminders } from "@/lib/services/service-reminders";
+import { addPastBuyers, pruneReminders } from "@/lib/services/service-reminders";
 import { effectiveThreshold, getStockStatus, type StockStatus } from "@/lib/stock-status";
 import { MANAGER_EDITABLE_PRODUCT_FIELDS } from "@/lib/permissions";
 import { PAGE_SIZE } from "@/lib/constants";
@@ -548,17 +548,18 @@ export async function setCategoryNeedsService(id: string, needsService: boolean,
   if (!existing) throw new AppError("Category not found.", "NOT_FOUND");
   return prisma.$transaction(async (tx) => {
     const category = await tx.category.update({ where: { id }, data: { needsService } });
-    // Turning it off also clears calls that came only from this category and nobody has made yet.
+    // Turning it off stops reminders that came only from this category; turning it on adds recent buyers.
     const pruned = needsService ? null : await pruneReminders(tx, actor.id);
+    const added = needsService ? await addPastBuyers(tx, actor.id) : 0;
     await recordAudit(tx, {
       action: "CATEGORY_UPDATED",
       entityType: "Category",
       entityId: id,
-      summary: `${needsService ? "Turned on" : "Turned off"} servicing reminders for "${category.name}"${pruned?.removed ? ` (${pruned.removed} calls removed)` : ""}`,
+      summary: `${needsService ? "Turned on" : "Turned off"} servicing reminders for "${category.name}"${pruned?.removed ? ` (${pruned.removed} reminders stopped)` : ""}${added ? ` (${added} past buyers added)` : ""}`,
       actorId: actor.id,
     });
-    return { ...category, removedCalls: pruned?.removed ?? 0 };
-  });
+    return { ...category, removedCalls: pruned?.removed ?? 0, addedReminders: added };
+  }, { timeout: 60_000 });
 }
 
 export async function createCategory(name: string, actor: SessionUser) {
