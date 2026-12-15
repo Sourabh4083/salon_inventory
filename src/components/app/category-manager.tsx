@@ -33,8 +33,13 @@ export function CategoryManager({ categories }: { categories: { id: string; name
       const res = await setCategoryNeedsServiceAction({ id: c.id, needsService: !c.needsService });
       setSavingId(null);
       if (!res.ok) return void toast.error(res.error);
-      toast.success(res.data.needsService ? `"${c.name}" buyers will be added to Calls for servicing` : `No more servicing calls for "${c.name}"`, {
-        description: res.data.removedCalls ? res.data.removedCalls === 1 ? "1 call not yet made was removed from Calls." : `${res.data.removedCalls} calls not yet made were removed from Calls.` : undefined,
+      const n = res.data.needsService ? res.data.addedReminders : res.data.removedCalls;
+      toast.success(res.data.needsService ? `"${c.name}" buyers will get servicing reminders on the Customers page` : `No more servicing reminders for "${c.name}"`, {
+        description: n
+          ? res.data.needsService
+            ? `${n} ${n === 1 ? "customer" : "customers"} who bought it in the last 9 months added.`
+            : `${n} ${n === 1 ? "customer's reminders" : "customers' reminders"} stopped.`
+          : undefined,
       });
     });
   };
@@ -66,8 +71,8 @@ export function CategoryManager({ categories }: { categories: { id: string; name
           <BellRing className="size-4 text-primary" /> Needs servicing
         </h3>
         <p className="mt-1 text-sm text-muted-foreground">
-          Tap the categories whose products customers bring back for servicing. When one is sold to a customer with a mobile number, they appear on the Calls page
-          every {SERVICE_EVERY_DAYS} days for servicing and after {REPLACE_AFTER_MONTHS} months for a replacement.
+          Tap the categories whose products customers bring back for servicing. When one is sold to a customer with a mobile number, they appear on the Customers page
+          for a WhatsApp servicing reminder every {SERVICE_EVERY_DAYS} days and a replacement reminder after {REPLACE_AFTER_MONTHS} months.
         </p>
         <div role="group" aria-label="Needs servicing" className="mt-3 flex flex-wrap gap-2">
           {categories.map((c) => (

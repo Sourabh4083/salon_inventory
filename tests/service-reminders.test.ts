@@ -68,7 +68,7 @@ async function edit(billId: string, changes: { items?: { productId: string }[]; 
 }
 
 describe("selling a product that needs servicing", () => {
-  it("adds one card: servicing due in 25 days, showing the replacement date 7 months on", async () => {
+  it("adds one reminder: servicing due in 25 days, replacement 9 months on; not on the Calls page", async () => {
     const bill = await sell([{ productId: wigId }, { productId: glueId }]);
     const sold = new Date(bill.createdAt);
     expect(await reminders()).toHaveLength(1);
@@ -78,41 +78,32 @@ describe("selling a product that needs servicing", () => {
     expect(svc.nextCallOn).toEqual(addDaysInZone(sold, 25));
     expect(svc.cycleStart).toEqual(sold);
 
-    const later = (await listEnquiries({ tab: "later" }, manager)).items;
-    expect(later).toHaveLength(1);
-    expect(later[0]).toMatchObject({
-      kind: "SERVICE",
-      sourceBillId: bill.id,
-      sourceBillNumber: bill.billNumber,
-      boughtAt: bill.createdAt,
-      serviceOn: addDaysInZone(sold, 25).toISOString(),
-      replaceOn: addMonthsInZone(sold, 7).toISOString(),
-      lastServiceAt: null,
-    });
+    expect((await getBillReminderNote(bill.id))?.replaceOn).toBe(addMonthsInZone(sold, 9).toISOString());
+    // Calls is for leads only: reminders are sent from the Customers page.
+    expect((await listEnquiries({ tab: "later" }, manager)).items).toHaveLength(0);
+    expect((await listEnquiries({ tab: "today" }, manager)).items).toHaveLength(0);
   });
 
   it("the card turns into a replacement card when the replacement date comes", async () => {
     const bill = await sell([{ productId: wigId }]);
-    await passDays(150);
+    await passDays(220);
     expect(await rollOverDueReplacements()).toBe(0);
-    await passDays(70); // about 7 months and a week
+    await passDays(60); // about 9 months and a week
     expect(await rollOverDueReplacements()).toBe(1);
 
     expect(await open("SERVICE")).toHaveLength(0);
     const [rep] = await open("REPLACE");
     const bought = new Date((await getBill(bill.id))!.createdAt);
-    expect(rep.nextCallOn).toEqual(addMonthsInZone(bought, 7));
-    const today = (await listEnquiries({ tab: "today" }, manager)).items;
-    expect(today).toMatchObject([{ kind: "REPLACE", serviceOn: null, replaceOn: addMonthsInZone(bought, 7).toISOString() }]);
+    expect(rep.nextCallOn).toEqual(addMonthsInZone(bought, 9));
   });
 
   it("keeps a later call-back day the staff picked when it turns into a replacement card", async () => {
     await sell([{ productId: wigId }]);
-    await passDays(200);
+    await passDays(265);
     const [svc] = await open("SERVICE");
-    const callBack = addDaysInZone(startOfDayInZone(new Date()), 20);
+    const callBack = addDaysInZone(startOfDayInZone(new Date()), 25);
     await logCall(callLogSchema.parse({ enquiryId: svc.id, result: "CALL_BACK", date: toDateParam(callBack) }), manager);
-    expect(await rollOverDueReplacements(addDaysInZone(new Date(), 15))).toBe(1);
+    expect(await rollOverDueReplacements(addDaysInZone(new Date(), 20))).toBe(1);
     expect((await open("REPLACE"))[0].nextCallOn).toEqual(callBack);
   });
 
@@ -129,11 +120,10 @@ describe("selling a product that needs servicing", () => {
     expect(await reminders()).toHaveLength(0);
   });
 
-  it("shows up in To call today when servicing is due", async () => {
+  it("does not show on the Calls page when servicing is due", async () => {
     await sell([{ productId: wigId }]);
     await passDays(25);
-    const today = (await listEnquiries({ tab: "today" }, manager)).items;
-    expect(today.map((e) => e.kind)).toEqual(["SERVICE"]);
+    expect((await listEnquiries({ tab: "today" }, manager)).items).toHaveLength(0);
     expect((await listEnquiries({ tab: "later" }, manager)).items).toHaveLength(0);
   });
 });
@@ -158,14 +148,13 @@ describe("coming back", () => {
 
   it("the next card is for the replacement once the next servicing would fall after it", async () => {
     const sale = await sell([{ productId: wigId }]);
-    await passDays(195); // about 6.5 months
+    await passDays(255); // about 8.5 months
     const visit = await sell([{ productId: glueId }]);
     expect(await open("SERVICE")).toHaveLength(0);
     expect((await reminders({ kind: "SERVICE" }))[0].status).toBe("VISITED");
     const [rep] = await open("REPLACE");
-    expect(rep.nextCallOn).toEqual(addMonthsInZone(new Date((await getBill(sale.id))!.createdAt), 7));
-    const [card] = (await listEnquiries({ tab: "later" }, manager)).items;
-    expect(card).toMatchObject({ kind: "REPLACE", lastServiceAt: visit.createdAt });
+    expect(rep.nextCallOn).toEqual(addMonthsInZone(new Date((await getBill(sale.id))!.createdAt), 9));
+    expect(rep.cycleStart).toEqual(new Date(visit.createdAt));
   });
 
   it("buying a new one closes the old reminders and starts again", async () => {
@@ -241,7 +230,7 @@ describe("cancelling and editing the bill", () => {
 });
 
 describe("turning a category off", () => {
-  it("removes calls nobody has made yet for bills with only that category, keeps the rest", async () => {
+  it("stops reminders for bills with only that category (already-sent ones stay in history), keeps the rest", async () => {
     const gels = await createCategoryRow("Hair System");
     await setCategoryNeedsService(gels.id, true, owner);
     const gelId = (await createProduct(productCreateSchema.parse({ name: "Hair Gel", categoryId: gels.id, startingQuantity: 20, sellingPrice: "200" }), owner)).id;
@@ -253,9 +242,10 @@ describe("turning a category off", () => {
     await logCall(callLogSchema.parse({ enquiryId: svc.id, result: "NO_ANSWER" }), manager);
 
     const res = await setCategoryNeedsService(gels.id, false, owner);
-    expect(res.removedCalls).toBe(1); // the gel-only bill's card; the called customer's card stays
+    expect(res.removedCalls).toBe(2); // the gel-only card is removed; the contacted customer's card is stopped
     expect(await prisma.enquiry.count({ where: { sourceBillId: gelOnly.id } })).toBe(0);
-    expect((await prisma.enquiry.findMany({ where: { sourceBillId: called.id } })).map((e) => e.kind)).toEqual(["SERVICE"]);
+    expect(await prisma.enquiry.findMany({ where: { sourceBillId: called.id } })).toMatchObject([{ kind: "SERVICE", status: "STOPPED", nextCallOn: null }]);
+    expect(await prisma.enquiryCall.count({ where: { enquiryId: svc.id } })).toBe(1);
     const kept = await prisma.enquiry.findMany({ where: { sourceBillId: both.id } });
     expect(kept.map((e) => e.interest)).toEqual(["Lace Wig"]);
   });
@@ -265,7 +255,7 @@ describe("note after saving a bill", () => {
   it("says when the servicing and replacement calls are, and when a visit counts as servicing", async () => {
     const sale = await sell([{ productId: wigId }]);
     const note = await getBillReminderNote(sale.id);
-    expect(note).toEqual({ serviceOn: addDaysInZone(new Date(sale.createdAt), 25).toISOString(), replaceOn: addMonthsInZone(new Date(sale.createdAt), 7).toISOString(), countedAsService: false });
+    expect(note).toEqual({ serviceOn: addDaysInZone(new Date(sale.createdAt), 25).toISOString(), replaceOn: addMonthsInZone(new Date(sale.createdAt), 9).toISOString(), countedAsService: false });
 
     await passDays(20);
     const visit = await sell([{ productId: glueId }]);

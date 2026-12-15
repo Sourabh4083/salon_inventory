@@ -5,7 +5,7 @@ import { useSearchParams } from "next/navigation";
 import { FileSpreadsheet } from "lucide-react";
 import { Button } from "@/components/ui/button";
 
-export type ExportKind = "products" | "bills" | "sales-report" | "expenses" | "salaries" | "stock-activity";
+export type ExportKind = "products" | "bills" | "sales-report" | "expenses" | "salaries" | "stock-activity" | "customers";
 
 /**
  * Owner-only "Download Excel" link. It carries the page's current filters (search,

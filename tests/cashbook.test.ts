@@ -311,15 +311,15 @@ describe("money the owners take", () => {
     addOwnerWithdrawal(ownerWithdrawalSchema.parse({ ownerName, amount, paymentMethod, ...extra }), actor);
 
   beforeEach(async () => {
-    await setOwnerNames(ownerNamesSchema.parse({ names: ["Akshay", "Rahul"] }).names, owner.id);
+    await setOwnerNames(ownerNamesSchema.parse({ names: ["Owner", "Rahul"] }).names, owner.id);
   });
 
   it("comes off cash or bank and shows each owner's total", async () => {
     await setBalances(balancesSchema.parse({ cash: "5000", bank: "20000" }), owner);
     await tick();
-    await take("Akshay", "500", "CASH");
+    await take("Owner", "500", "CASH");
     await take("rahul", "1000", "UPI", { note: "Rent at home" });
-    await take("Akshay", "250", "CASH");
+    await take("Owner", "250", "CASH");
 
     expect(await getBalances()).toMatchObject({ cash: "4250.00", bank: "19000.00", total: "23250.00" });
     const m = await getMoneyMovement(today());
@@ -328,7 +328,7 @@ describe("money the owners take", () => {
     const t = await getOwnerWithdrawals(today());
     expect(t.total).toBe("1750.00");
     expect(t.byOwner).toEqual([
-      { ownerName: "Akshay", amount: "750.00", count: 2 },
+      { ownerName: "Owner", amount: "750.00", count: 2 },
       { ownerName: "Rahul", amount: "1000.00", count: 1 },
     ]);
     expect(t.items.find((i) => i.ownerName === "Rahul")).toMatchObject({ note: "Rent at home", paymentMethod: "UPI" });
@@ -345,11 +345,11 @@ describe("money the owners take", () => {
 
   it("only counts entries dated inside the period", async () => {
     const lastWeek = toDateParam(addDaysInZone(new Date(), -7));
-    await take("Akshay", "900", "CASH", { takenOn: lastWeek });
-    await take("Akshay", "100", "CASH");
+    await take("Owner", "900", "CASH", { takenOn: lastWeek });
+    await take("Owner", "100", "CASH");
 
     expect((await getOwnerWithdrawals(today())).byOwner).toEqual([
-      { ownerName: "Akshay", amount: "100.00", count: 1 },
+      { ownerName: "Owner", amount: "100.00", count: 1 },
       { ownerName: "Rahul", amount: "0.00", count: 0 },
     ]);
     const week = { from: startOfDay(addDaysInZone(new Date(), -7)), to: endOfDay(new Date()) };
@@ -357,19 +357,19 @@ describe("money the owners take", () => {
   });
 
   it("is for the owner login, and only for the names in Settings", async () => {
-    await expect(take("Akshay", "100", "CASH", {}, manager)).rejects.toThrow(/owner/i);
-    await expect(take("Somebody", "100", "CASH")).rejects.toThrow(/Akshay or Rahul/);
-    await expect(take("Akshay", "100", "CASH", { takenOn: toDateParam(addDaysInZone(new Date(), 2)) })).rejects.toThrow(/future/);
-    expect(ownerWithdrawalSchema.safeParse({ ownerName: "Akshay", amount: "0" }).success).toBe(false);
+    await expect(take("Owner", "100", "CASH", {}, manager)).rejects.toThrow(/owner/i);
+    await expect(take("Somebody", "100", "CASH")).rejects.toThrow(/Owner or Rahul/);
+    await expect(take("Owner", "100", "CASH", { takenOn: toDateParam(addDaysInZone(new Date(), 2)) })).rejects.toThrow(/future/);
+    expect(ownerWithdrawalSchema.safeParse({ ownerName: "Owner", amount: "0" }).success).toBe(false);
 
     await setOwnerNames([], owner.id);
-    await expect(take("Akshay", "100", "CASH")).rejects.toThrow(/Settings/);
+    await expect(take("Owner", "100", "CASH")).rejects.toThrow(/Settings/);
     expect(await prisma.ownerWithdrawal.count()).toBe(0);
   });
 
   it("keeps two different names and drops blank boxes", async () => {
-    expect(ownerNamesSchema.safeParse({ names: ["Akshay", "akshay "] }).success).toBe(false);
-    expect(ownerNamesSchema.parse({ names: [" Akshay ", ""] }).names).toEqual(["Akshay"]);
-    expect(await getOwnerNames()).toEqual(["Akshay", "Rahul"]);
+    expect(ownerNamesSchema.safeParse({ names: ["Owner", "owner "] }).success).toBe(false);
+    expect(ownerNamesSchema.parse({ names: [" Owner ", ""] }).names).toEqual(["Owner"]);
+    expect(await getOwnerNames()).toEqual(["Owner", "Rahul"]);
   });
 });

@@ -1,10 +1,12 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import { prisma } from "@/lib/db";
 import { cancelBill, createBill, getOrCreateShareLink, getShareLinkExpiry, getSharedBill, turnOffShareLink } from "@/lib/services/billing";
-import { buildBillWhatsappMessage } from "@/lib/bill-message";
+import { DEFAULT_BILL_MESSAGE, buildBillWhatsappMessage } from "@/lib/bill-message";
+import { getBillMessage, setBillMessage } from "@/lib/services/settings";
+import { billMessageSchema } from "@/lib/validation/schemas";
 import { renderBillPdf } from "@/lib/bill-pdf";
 import { maskPhone } from "@/lib/phone";
-import { SHARE_LINK_DAYS, SHOP_ONLINE_URL } from "@/lib/constants";
+import { SHARE_LINK_DAYS, SHOP_ONLINE_URL, SHOP_REVIEW_URL } from "@/lib/constants";
 import { billCreateSchema } from "@/lib/validation/schemas";
 import { seedBasics } from "./helpers";
 import type { SessionUser } from "@/lib/auth/session";
@@ -113,6 +115,7 @@ describe("WhatsApp message", () => {
     expect(msg).toContain("*Total: ₹1,100* (Paid by UPI)");
     expect(msg).toContain("https://example.test/b/abc");
     expect(msg).toContain(SHOP_ONLINE_URL);
+    expect(msg).toContain(`would love your feedback. Post a review to our profile:\n${SHOP_REVIEW_URL}`);
     expect(msg).not.toContain("Balance due");
   });
 
@@ -121,6 +124,25 @@ describe("WhatsApp message", () => {
     const msg = buildBillWhatsappMessage(bill, "https://example.test/b/abc", "Blue Heaven", "₹");
     expect(msg).toContain("*Total: ₹1,100*\n");
     expect(msg).toContain("*Balance due: ₹600*");
+  });
+
+  it("uses the owner's own text from Settings, filling in every fill-in", async () => {
+    const bill = await makeBill({ paymentMethod: "CASH", payLater: true, paidNow: "500" });
+    const text = "Namaste {name}! {shop} bill {bill_no} on {date}\n{items}\n{total}\nBill: {link} ({link_days} days)\nShop: {online_shop}";
+    await setBillMessage(billMessageSchema.parse({ text }).text, owner.id);
+    expect(await getBillMessage()).toBe(text);
+    const msg = buildBillWhatsappMessage(bill, "https://example.test/b/xyz", "Blue Heaven", "₹", await getBillMessage());
+    expect(msg).toContain(`Namaste Priya! Blue Heaven bill ${bill.billNumber} on `);
+    expect(msg).toContain("• Hair Spa – ₹800");
+    expect(msg).toContain("*Balance due: ₹600*");
+    expect(msg).toContain(`Bill: https://example.test/b/xyz (${SHARE_LINK_DAYS} days)`);
+    expect(msg).toContain(`Shop: ${SHOP_ONLINE_URL}`);
+    expect(msg).not.toMatch(/\{\w+\}/);
+
+    // The link has to stay; an empty box goes back to the built-in text.
+    expect(billMessageSchema.safeParse({ text: "Hi {name}, thanks!" }).success).toBe(false);
+    await setBillMessage(billMessageSchema.parse({ text: "  " }).text, owner.id);
+    expect(await getBillMessage()).toBe(DEFAULT_BILL_MESSAGE);
   });
 });
 

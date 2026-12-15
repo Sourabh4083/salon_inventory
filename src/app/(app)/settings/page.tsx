@@ -1,6 +1,8 @@
 import type { Metadata } from "next";
 import { requirePermissionPage } from "@/lib/auth/guards";
-import { getOwnerNames, getSettings } from "@/lib/services/settings";
+import { getBillMessage, getMessageTemplates, getOwnerNames, getSettings } from "@/lib/services/settings";
+import { MessageTemplatesForm } from "@/components/app/message-templates-form";
+import { BillMessageForm } from "@/components/app/bill-message-form";
 import { listCategories } from "@/lib/services/products";
 import { listAuditLogs } from "@/lib/services/audit";
 import { formatDateTime } from "@/lib/format";
@@ -15,7 +17,15 @@ export const metadata: Metadata = { title: "Settings" };
 
 export default async function SettingsPage() {
   await requirePermissionPage("settings.manage");
-  const [settings, categories, services, audit, ownerNames] = await Promise.all([getSettings(), listCategories(), listServices(), listAuditLogs(30), getOwnerNames()]);
+  const [settings, categories, services, audit, ownerNames, messages, billMessage] = await Promise.all([
+    getSettings(),
+    listCategories(),
+    listServices(),
+    listAuditLogs(30),
+    getOwnerNames(),
+    getMessageTemplates(),
+    getBillMessage(),
+  ]);
   return (
     <div className="space-y-6">
       <PageHeader title="Settings" description="Business details and the shop-wide low-stock rule." />
@@ -25,6 +35,8 @@ export default async function SettingsPage() {
         <OwnerNamesForm ownerNames={ownerNames} />
       </div>
       <ServicesManager services={services} currencySymbol={settings.currencySymbol} />
+      <BillMessageForm text={billMessage} shop={settings.businessName} currencySymbol={settings.currencySymbol} />
+      <MessageTemplatesForm templates={messages.templates} shop={settings.businessName} currencySymbol={settings.currencySymbol} />
       <section className="rounded-2xl border bg-card p-5 shadow-xs sm:p-6">
         <h2 className="font-heading text-lg">Audit log</h2>
         <p className="mt-1 text-sm text-muted-foreground">Important account and product events (latest 30).</p>

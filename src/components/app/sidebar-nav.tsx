@@ -20,6 +20,7 @@ import {
   ScanBarcode,
   Settings,
   Users,
+  UsersRound,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { NAV_GROUPS, isNavActive, type NavItem, type Role } from "@/lib/nav";
@@ -43,6 +44,7 @@ const ICONS: Record<NavItem["icon"], React.ComponentType<{ className?: string }>
   expenses: Wallet,
   calls: PhoneCall,
   attendance: CalendarCheck2,
+  customers: UsersRound,
 };
 
 export function SidebarNav({ role, onNavigate, className }: { role: Role; onNavigate?: () => void; className?: string }) {

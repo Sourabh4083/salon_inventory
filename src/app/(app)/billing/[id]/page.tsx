@@ -3,11 +3,12 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { ArrowLeft, BellRing, CheckCircle2 } from "lucide-react";
 import { requirePermissionPage } from "@/lib/auth/guards";
-import { getSettings } from "@/lib/services/settings";
+import { getBillMessage, getSettings } from "@/lib/services/settings";
 import { billForViewer, getBill, getOriginalBillSummary, getShareLinkExpiry, mayDeletePayment } from "@/lib/services/billing";
 import { can } from "@/lib/permissions";
 import { formatDate, formatDateTime, formatMoney } from "@/lib/format";
 import { getBillReminderNote } from "@/lib/services/service-reminders";
+import { phoneKey } from "@/lib/phone";
 import { PageHeader } from "@/components/app/page-header";
 import { BillReceipt } from "@/components/app/bill-receipt";
 import { BillDetailActions } from "@/components/app/bill-detail-actions";
@@ -20,9 +21,10 @@ export const metadata: Metadata = { title: "Bill" };
 export default async function BillDetailPage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ new?: string }> }) {
   const user = await requirePermissionPage("bill.view");
   const [{ id }, { new: isNew }] = await Promise.all([params, searchParams]);
-  const [settings, found] = await Promise.all([getSettings(), getBill(id)]);
+  const [settings, found, billMessage] = await Promise.all([getSettings(), getBill(id), getBillMessage()]);
   if (!found) notFound();
   const bill = billForViewer(found, user.role);
+  const customerKey = phoneKey(bill.customerPhone);
   const [original, shareExpiresAt, reminder] = await Promise.all([
     bill.editedAt ? getOriginalBillSummary(bill.id) : null,
     user.role === "OWNER" ? getShareLinkExpiry(bill.id) : null,
@@ -58,11 +60,13 @@ export default async function BillDetailPage({ params, searchParams }: { params:
             <BellRing className="mt-0.5 size-4.5 shrink-0 text-primary" />
             <span>
               {reminder.countedAsService
-                ? `Counted as a servicing visit. ${reminder.serviceOn ? `Next servicing call on ${formatDate(reminder.serviceOn)}` : `Next call is for the replacement${reminder.replaceOn ? ` on ${formatDate(reminder.replaceOn)}` : ""}`}.`
-                : `Added to Calls: servicing call on ${reminder.serviceOn ? formatDate(reminder.serviceOn) : "-"}${reminder.replaceOn ? `, replacement on ${formatDate(reminder.replaceOn)} (same card)` : ""}.`}{" "}
-              <Link href="/calls?tab=later" className="font-medium text-primary hover:underline">
-                See Calls › Call later
-              </Link>
+                ? `Counted as a servicing visit. ${reminder.serviceOn ? `Next servicing reminder on ${formatDate(reminder.serviceOn)}` : `Next reminder is for the replacement${reminder.replaceOn ? ` on ${formatDate(reminder.replaceOn)}` : ""}`}.`
+                : `WhatsApp servicing reminder on ${reminder.serviceOn ? formatDate(reminder.serviceOn) : "-"}${reminder.replaceOn ? `, replacement reminder on ${formatDate(reminder.replaceOn)}` : ""}.`}{" "}
+              {customerKey && can(user.role, "customer.view") ? (
+                <Link href={`/customers/${customerKey}`} className="font-medium text-primary hover:underline">
+                  See customer
+                </Link>
+              ) : null}
             </span>
           </p>
         ) : null}
@@ -77,7 +81,7 @@ export default async function BillDetailPage({ params, searchParams }: { params:
             Cancelled {bill.cancelledAt ? formatDateTime(bill.cancelledAt) : ""} by {bill.cancelledByName ?? "owner"}: {bill.cancelReason}. Product stock was restored.
           </p>
         ) : null}
-        <BillDetailActions bill={bill} role={user.role} currencySymbol={settings.currencySymbol} businessName={settings.businessName} shareExpiresAt={shareExpiresAt} />
+        <BillDetailActions bill={bill} role={user.role} currencySymbol={settings.currencySymbol} businessName={settings.businessName} billMessage={billMessage} shareExpiresAt={shareExpiresAt} />
       </div>
 
       {showPayments ? (

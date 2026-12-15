@@ -53,13 +53,17 @@ export const SHOP_PHONE = "7224952390";
 export const SHARE_LINK_DAYS = 10;
 /** The salon's online shop, mentioned in every bill message. */
 export const SHOP_ONLINE_URL = "https://blue-heaven-nine.vercel.app/";
+/** The salon's Google review page, asked for in every bill message. */
+export const SHOP_REVIEW_URL = "https://g.page/r/CcFmm7C2s21LEBE/review";
 
-/* ---------- Servicing reminders (Calls page) ---------- */
+/* ---------- Servicing reminders (Customers page) ---------- */
 
 /** A product that needs servicing brings the customer back this many days after buying or the last servicing. */
 export const SERVICE_EVERY_DAYS = 25;
 /** ...and is due for replacement this many months after it was bought. */
-export const REPLACE_AFTER_MONTHS = 7;
+export const REPLACE_AFTER_MONTHS = 9;
+/** The second (last) replacement message is due this many days after the first was sent. */
+export const REPLACE_AGAIN_DAYS = 15;
 /** A visit sooner than this after the purchase or last servicing (e.g. buying glue) is not counted as servicing. */
 export const SERVICE_MIN_GAP_DAYS = 15;
 

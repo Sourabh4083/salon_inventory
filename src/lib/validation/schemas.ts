@@ -284,6 +284,8 @@ export const orderItemSchema = z.object({
   productId: z.string().min(1),
   quantity: positiveQuantityInput,
   unitCost: moneyInput,
+  /** The amount paid for the whole line; when given it wins and the cost per unit follows from it. */
+  lineTotal: moneyInput,
 });
 
 export const orderCreateSchema = z.object({
@@ -292,6 +294,8 @@ export const orderCreateSchema = z.object({
   /** GST amounts from the supplier's bill; blank when the bill has no GST. */
   cgst: moneyInput,
   sgst: moneyInput,
+  /** Delivery charge on the supplier's bill; paid with the order, never refunded. */
+  deliveryCharge: moneyInput,
   /** How the order was paid for; the money leaves cash/bank when it is placed. */
   paymentMethod: z.enum(PAYMENT_METHODS).default("CASH"),
   /** New orders only: one key per order screen, so a retry after a lost connection doesn't place it twice. */
@@ -302,10 +306,11 @@ export type OrderCreateData = z.output<typeof orderCreateSchema>;
 
 /** Owner: fixing the money on an order that already had deliveries. Quantities and stock stay as they are. */
 export const orderCostsSchema = z.object({
-  items: z.array(z.object({ itemId: z.string().min(1), unitCost: moneyInput })).max(200),
+  items: z.array(z.object({ itemId: z.string().min(1), unitCost: moneyInput, lineTotal: moneyInput })).max(200),
   notes: optionalText(500),
   cgst: moneyInput,
   sgst: moneyInput,
+  deliveryCharge: moneyInput,
 });
 export type OrderCostsInput = z.input<typeof orderCostsSchema>;
 export type OrderCostsData = z.output<typeof orderCostsSchema>;
@@ -646,6 +651,42 @@ export const callLogSchema = z
   });
 export type CallLogInput = z.input<typeof callLogSchema>;
 export type CallLogData = z.output<typeof callLogSchema>;
+
+// ---- Customers ----
+
+const tagsInput = z
+  .array(z.string())
+  .max(20, "Use at most 20 tags.")
+  .default([])
+  .transform((tags) => [...new Set(tags.map((t) => t.trim().replace(/\s+/g, " ").slice(0, 30)).filter(Boolean))]);
+
+export const customerEditSchema = z.object({
+  name: optionalText(120),
+  tags: tagsInput,
+  notes: optionalText(1000),
+  birthday: optionalDateInput,
+  /** Gets the wig serviced somewhere else: no servicing reminders (replacement still comes). */
+  servicesElsewhere: z.boolean().default(false),
+});
+export type CustomerEditInput = z.input<typeof customerEditSchema>;
+export type CustomerEditData = z.output<typeof customerEditSchema>;
+
+/** WhatsApp texts in Settings; an empty box goes back to the built-in wording. */
+const messageText = optionalText(1000);
+export const messageTemplatesSchema = z.object({
+  service: messageText,
+  replace: messageText,
+  replaceAgain: messageText,
+  payment: messageText,
+  missYou: messageText,
+});
+export type MessageTemplatesInput = z.input<typeof messageTemplatesSchema>;
+
+/** The text sent with a bill on WhatsApp; empty goes back to the built-in text. It must keep {link}. */
+export const billMessageSchema = z.object({
+  text: optionalText(2000).refine((v) => v === null || v.includes("{link}"), { message: "Keep {link} in the text, so the customer gets their bill." }),
+});
+export type MessageTemplatesData = z.output<typeof messageTemplatesSchema>;
 
 // ---- Attendance ----
 
