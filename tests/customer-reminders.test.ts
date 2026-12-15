@@ -240,16 +240,20 @@ describe("Needs servicing switch in Settings", () => {
     expect(await due()).toHaveLength(1);
   });
 
-  it("turning on adds past buyers on their next 25-day date, counted from their last visit", async () => {
+  it("turning on adds past buyers: a missed 25-day date is due now with that date; counted from their last visit", async () => {
     await setCategoryNeedsService(wigCat, false, owner);
     await sell(wigId);
     await passDays(60);
     expect(await card()).toBeNull();
 
     await setCategoryNeedsService(wigCat, true, owner);
-    // 60 days after buying: dates were 25, 50, 75 -> due in 15 days
-    expect(await card()).toMatchObject({ kind: "SERVICE", nextCallOn: addDaysInZone(today(), 15) });
-    expect(await due()).toHaveLength(0);
+    // 60 days after buying: the 25- and 50-day dates went by -> due now, dated 10 days ago
+    expect(await card()).toMatchObject({ kind: "SERVICE", nextCallOn: addDaysInZone(today(), -10) });
+    const [row] = await due();
+    expect(row.reminder).toMatchObject({ kind: "SERVICE", isDue: true, dueOn: addDaysInZone(today(), -10).toISOString() });
+    // sent: the next one is 25 days after the missed date
+    await logReminderSent((await card())!.id, manager);
+    expect(await card()).toMatchObject({ nextCallOn: addDaysInZone(today(), 15) });
 
     await prisma.enquiry.deleteMany();
     await sell(glueId); // a visit today
@@ -272,6 +276,15 @@ describe("Needs servicing switch in Settings", () => {
     await passDays(20);
     await setCategoryNeedsService(wigCat, true, owner);
     expect(await card()).toBeNull();
+  });
+
+  it("a buyer from less than 25 days ago is due on their first date", async () => {
+    await setCategoryNeedsService(wigCat, false, owner);
+    await sell(wigId);
+    await passDays(10);
+    await setCategoryNeedsService(wigCat, true, owner);
+    expect(await card()).toMatchObject({ kind: "SERVICE", nextCallOn: addDaysInZone(today(), 15) });
+    expect(await due()).toHaveLength(0);
   });
 
   it("does not add again when a reminder is going, the round is finished, or for other products", async () => {

@@ -155,10 +155,11 @@ export async function pruneReminders(tx: Tx, actorId: string): Promise<{ removed
 
 /**
  * After a category starts needing servicing: customers who bought such a product in the last
- * 9 months + 15 days get a reminder, as if it had been on when they bought. Servicing is due on
- * the next 25-day date (from the bill, or from their last visit 15+ days after it) that is today
- * or later; once that would reach the replacement date it is the replacement instead, due today
- * when the wig is already 9 months old. Skipped: customers with a reminder going, and purchases
+ * 9 months + 15 days get a reminder, as if it had been on when they bought. Servicing counts every
+ * 25 days from the bill (or from their last visit 15+ days after it): when a date has already gone
+ * by, the latest one is due now with that date; otherwise the first one ahead. Once that would
+ * reach the replacement date it is the replacement instead, due today when the wig is already
+ * 9 months old. Skipped: customers with a reminder going, and purchases
  * whose round is over (replacement texts finished) or that the customer said no to.
  */
 export async function addPastBuyers(tx: Tx, actorId: string, now = new Date()): Promise<number> {
@@ -193,9 +194,11 @@ export async function addPastBuyers(tx: Tx, actorId: string, now = new Date()): 
       orderBy: { createdAt: "desc" },
       select: { createdAt: true },
     });
+    // The latest 25-day date that has come (a missed one is due now, with its own date), else the first one.
+    const tomorrow = addDaysInZone(today, 1);
     let roundStart = lastVisit?.createdAt ?? bill.createdAt;
     let next = serviceDueOn(roundStart);
-    while (next < today) {
+    while (serviceDueOn(next) < tomorrow && next < replaceOn) {
       roundStart = next;
       next = serviceDueOn(next);
     }
