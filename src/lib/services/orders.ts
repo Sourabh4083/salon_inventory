@@ -6,6 +6,7 @@ import type { SessionUser } from "@/lib/auth/session";
 import { recordAudit } from "@/lib/services/audit";
 import { applyChange, lockProduct } from "@/lib/services/inventory";
 import { fromPaise, toPaise } from "@/lib/money";
+import { lineHasCost, linePaise, priceLine } from "@/lib/order-math";
 import { PAGE_SIZE } from "@/lib/constants";
 import type { OrderCostsData, OrderCreateData, OrderReceiveData } from "@/lib/validation/schemas";
 
@@ -21,6 +22,8 @@ export type OrderItemDTO = {
   pending: number;
   /** Owner-only; null for managers. */
   unitCost: string | null;
+  /** Owner-only: what the line cost in all (the typed total, or unit cost × quantity). */
+  lineTotal: string | null;
   /** Current shelf quantity, for context while ordering and receiving. */
   inStock: number | null;
 };
@@ -51,12 +54,14 @@ export type OrderDTO = {
   /** Owner-only; null for managers. */
   cgst: string | null;
   sgst: string | null;
+  /** Owner-only: delivery charge, paid with the order and never refunded. */
+  deliveryCharge: string | null;
   /** True once the GST has been charged to cash/bank (with the order, or the first delivery on older orders). */
   gstPaid: boolean;
   /** When the order was paid for, at the time it was placed; null on older orders paid on each delivery. */
   paidAt: string | null;
   paymentMethod: PaymentMethod | null;
-  /** Owner-only: items plus GST; null for managers or when nothing has a cost. */
+  /** Owner-only: items plus GST plus delivery; null for managers or when nothing has a cost. */
   totalCost: string | null;
   /**
    * Owner-only: on a paid order, what comes back for the units that never arrived (their cost plus
@@ -88,9 +93,9 @@ function toOrderDTO(o: OrderRow): OrderDTO {
     const pending = Math.max(0, i.quantityOrdered - i.quantityReceived);
     totalOrdered += i.quantityOrdered;
     totalReceived += i.quantityReceived;
-    if (i.unitCost) {
+    if (lineHasCost(i)) {
       hasCost = true;
-      cost += toPaise(i.unitCost.toString()) * i.quantityOrdered;
+      cost += linePaise(i);
     }
     if (pending > 0 && i.productId) receivableLines++;
     return {
@@ -101,13 +106,14 @@ function toOrderDTO(o: OrderRow): OrderDTO {
       quantityReceived: i.quantityReceived,
       pending,
       unitCost: i.unitCost ? i.unitCost.toFixed(2) : null,
+      lineTotal: lineHasCost(i) ? fromPaise(linePaise(i)) : null,
       inStock: i.product?.quantity ?? null,
     };
   });
-  const gst = orderGstPaise(o);
-  if (gst > 0) {
+  const extra = orderGstPaise(o) + toPaise(o.deliveryCharge?.toString() ?? "0");
+  if (extra > 0) {
     hasCost = true;
-    cost += gst;
+    cost += extra;
   }
   return {
     id: o.id,
@@ -125,6 +131,7 @@ function toOrderDTO(o: OrderRow): OrderDTO {
     totalPending: totalOrdered - totalReceived,
     cgst: o.cgst ? o.cgst.toFixed(2) : null,
     sgst: o.sgst ? o.sgst.toFixed(2) : null,
+    deliveryCharge: o.deliveryCharge ? o.deliveryCharge.toFixed(2) : null,
     gstPaid: o.gstPaidAt !== null,
     paidAt: o.paidAt ? o.paidAt.toISOString() : null,
     paymentMethod: o.paymentMethod,
@@ -144,21 +151,22 @@ type RefundSource = {
   cgst: { toString(): string } | null;
   sgst: { toString(): string } | null;
   gstPaidAt: Date | null;
-  items: { quantityOrdered: number; quantityReceived: number; unitCost: { toString(): string } | null }[];
+  items: { quantityOrdered: number; quantityReceived: number; unitCost: { toString(): string } | null; lineTotal: { toString(): string } | null }[];
 };
 
 /**
- * Money a paid order gets back for the units that never came: their cost, plus the same
- * share of the GST that was paid with the order. Lines without a cost give nothing back.
+ * Money a paid order gets back for the units that never came: their share of the line's cost,
+ * plus the same share of the GST that was paid with the order. Lines without a cost give
+ * nothing back; the delivery charge is never refunded.
  */
 export function refundPaise(o: RefundSource): number {
   let ordered = 0;
   let missing = 0;
   for (const i of o.items) {
-    if (!i.unitCost) continue;
-    const unit = toPaise(i.unitCost.toString());
-    ordered += unit * i.quantityOrdered;
-    missing += unit * Math.max(0, i.quantityOrdered - i.quantityReceived);
+    if (!lineHasCost(i)) continue;
+    const line = linePaise(i);
+    ordered += line;
+    missing += Math.round((line * Math.max(0, i.quantityOrdered - i.quantityReceived)) / i.quantityOrdered);
   }
   if (missing === 0) return 0;
   const gst = o.gstPaidAt ? orderGstPaise(o) : 0;
@@ -173,7 +181,7 @@ function gstPaid(gst: Parameters<typeof orderGstPaise>[0], paidAt: Date, method:
 /** Costs are owner-only, same rule as productForViewer. */
 export function orderForViewer<T extends OrderDTO>(dto: T, role: Role): T {
   if (role === "OWNER") return dto;
-  return { ...dto, totalCost: null, refund: null, cgst: null, sgst: null, items: dto.items.map((i) => ({ ...i, unitCost: null })) };
+  return { ...dto, totalCost: null, refund: null, cgst: null, sgst: null, deliveryCharge: null, items: dto.items.map((i) => ({ ...i, unitCost: null, lineTotal: null })) };
 }
 
 async function nextOrderNumber(tx: Prisma.TransactionClient) {
@@ -199,12 +207,15 @@ function requireOwner(actor: SessionUser, what: string) {
  * line snapshots. A line without a typed cost falls back to the product's cost price.
  */
 async function buildLines(tx: Prisma.TransactionClient, items: OrderCreateData["items"]) {
-  const merged = new Map<string, { quantity: number; unitCost: string | null }>();
+  const merged = new Map<string, { quantity: number; unitCost: string | null; lineTotal: string | null }>();
   for (const item of items) {
     const cur = merged.get(item.productId);
+    // The same product twice: quantities add up, and so do typed totals.
+    const lineTotal = item.lineTotal !== null && (cur === undefined || cur.lineTotal !== null) ? fromPaise(toPaise(item.lineTotal) + toPaise(cur?.lineTotal ?? "0")) : null;
     merged.set(item.productId, {
       quantity: (cur?.quantity ?? 0) + item.quantity,
       unitCost: item.unitCost ?? cur?.unitCost ?? null,
+      lineTotal,
     });
   }
   const products = await tx.product.findMany({
@@ -218,15 +229,27 @@ async function buildLines(tx: Prisma.TransactionClient, items: OrderCreateData["
     const p = byId.get(productId);
     if (!p) throw new AppError("One of the products no longer exists. Remove it and try again.", "NOT_FOUND");
     if (p.status !== "ACTIVE") throw new AppError(`"${p.name}" is archived. Restore it before ordering.`);
+    const priced = priceOrThrow(p.name, line.quantity, line.unitCost, line.lineTotal);
+    // Nothing typed: the product's saved cost price.
+    const money = priced.unitCost !== null ? priced : priceLine(line.quantity, p.costPrice?.toFixed(2) ?? null, null);
     lines.push({
       productId,
       name: p.name,
       quantityOrdered: line.quantity,
-      unitCost: line.unitCost ?? p.costPrice,
+      unitCost: money.unitCost,
+      lineTotal: money.lineTotal,
       sortOrder: index++,
     });
   }
   return lines;
+}
+
+function priceOrThrow(name: string, quantity: number, unitCost: string | null, lineTotal: string | null) {
+  try {
+    return priceLine(quantity, unitCost, lineTotal);
+  } catch {
+    throw new AppError(`The cost per unit and total of "${name}" don't match. Clear one of them and try again.`);
+  }
 }
 
 /* ---------- Create / edit ---------- */
@@ -238,8 +261,9 @@ async function buildLines(tx: Prisma.TransactionClient, items: OrderCreateData["
  */
 export async function createOrder(data: OrderCreateData, actor: SessionUser, now = new Date()): Promise<OrderDetailDTO> {
   const isOwner = actor.role === "OWNER";
-  const items = isOwner ? data.items : data.items.map((i) => ({ ...i, unitCost: null }));
+  const items = isOwner ? data.items : data.items.map((i) => ({ ...i, unitCost: null, lineTotal: null }));
   const gst = isOwner ? { cgst: data.cgst, sgst: data.sgst } : { cgst: null, sgst: null };
+  const deliveryCharge = isOwner ? data.deliveryCharge : null;
   const requestKey = data.requestKey ?? null;
   // Pressed again after a lost connection: the first try may already have placed it.
   const placedBefore = async () =>
@@ -267,6 +291,7 @@ export async function createOrder(data: OrderCreateData, actor: SessionUser, now
           notes: data.notes,
           ...gst,
           ...gstPaid(gst, now, data.paymentMethod),
+          deliveryCharge,
           paidAt: now,
           paymentMethod: data.paymentMethod,
           createdById: actor.id,
@@ -278,7 +303,7 @@ export async function createOrder(data: OrderCreateData, actor: SessionUser, now
         action: "ORDER_CREATED",
         entityType: "PurchaseOrder",
         entityId: order.id,
-        summary: `Placed ${order.orderNumber}: ${lines.length} product${lines.length === 1 ? "" : "s"}, ${units} unit${units === 1 ? "" : "s"}, paid by ${data.paymentMethod}`,
+        summary: `Placed ${order.orderNumber}: ${lines.length} product${lines.length === 1 ? "" : "s"}, ${units} unit${units === 1 ? "" : "s"}${deliveryCharge ? `, delivery ${deliveryCharge}` : ""}, paid by ${data.paymentMethod}`,
         actorId: actor.id,
       });
       return order.id;
@@ -297,7 +322,8 @@ export async function updateOrder(orderId: string, data: OrderCreateData, actor:
     const lines = await buildLines(tx, data.items);
     const { paidAt } = await tx.purchaseOrder.findUniqueOrThrow({ where: { id: orderId }, select: { paidAt: true } });
     // The amount paid follows the edited lines; an older order is still paid on delivery.
-    const paid = paidAt ? { paymentMethod: data.paymentMethod, ...gstPaid(data, paidAt, data.paymentMethod) } : {};
+    // Delivery is paid with the order, so an older order paid on delivery has none.
+    const paid = paidAt ? { paymentMethod: data.paymentMethod, ...gstPaid(data, paidAt, data.paymentMethod), deliveryCharge: data.deliveryCharge } : {};
     await tx.purchaseOrderItem.deleteMany({ where: { purchaseOrderId: orderId } });
     await tx.purchaseOrder.update({
       where: { id: orderId },
@@ -332,11 +358,17 @@ export async function updateOrderCosts(orderId: string, data: OrderCostsData, ac
       const item = byId.get(line.itemId);
       if (!item) throw new AppError("That product is not on this order.", "NOT_FOUND");
       // Blank keeps the cost as it is.
-      if (line.unitCost === null) continue;
+      if (line.unitCost === null && line.lineTotal === null) continue;
+      const priced = priceOrThrow(item.name, item.quantityOrdered, line.unitCost, line.lineTotal);
       const before = item.unitCost?.toFixed(2) ?? null;
-      const after = Number(line.unitCost).toFixed(2);
-      if (before === after) continue;
-      await tx.purchaseOrderItem.update({ where: { id: item.id }, data: { unitCost: after } });
+      const after = priced.unitCost!;
+      const totalBefore = lineHasCost(item) ? fromPaise(linePaise(item)) : null;
+      if (before === after && totalBefore === priced.lineTotal) continue;
+      await tx.purchaseOrderItem.update({ where: { id: item.id }, data: { unitCost: after, lineTotal: priced.lineTotal } });
+      if (before === after) {
+        changes.push(`${item.name} total ${totalBefore ?? "none"} → ${priced.lineTotal}`);
+        continue;
+      }
       if (item.productId) {
         // A line without a cost was booked at the product's cost price at the time.
         const booked = before ?? (await tx.stockMovement.findFirst({ where: { purchaseOrderId: orderId, productId: item.productId, type: "STOCK_IN" }, select: { unitCost: true } }))?.unitCost?.toFixed(2) ?? null;
@@ -351,9 +383,14 @@ export async function updateOrderCosts(orderId: string, data: OrderCostsData, ac
 
     const current = await tx.purchaseOrder.findUniqueOrThrow({
       where: { id: orderId },
-      select: { cgst: true, sgst: true, notes: true, gstPaidAt: true, paidAt: true, paymentMethod: true },
+      select: { cgst: true, sgst: true, notes: true, gstPaidAt: true, paidAt: true, paymentMethod: true, deliveryCharge: true },
     });
     const orderData: Prisma.PurchaseOrderUpdateInput = { cgst: data.cgst, sgst: data.sgst, notes: data.notes };
+    if (current.paidAt) {
+      orderData.deliveryCharge = data.deliveryCharge;
+      const was = current.deliveryCharge?.toFixed(2) ?? null;
+      if (was !== data.deliveryCharge) changes.push(`delivery ${was ?? "none"} → ${data.deliveryCharge ?? "none"}`);
+    }
     const gst = orderGstPaise(data);
     if (gst !== orderGstPaise(current)) changes.push(`GST ${fromPaise(orderGstPaise(current))} → ${fromPaise(gst)}`);
     if (current.paidAt && current.paymentMethod) {
@@ -508,7 +545,7 @@ export async function closeOrder(input: { orderId: string; reason: string }, act
     const closed = await tx.purchaseOrder.update({
       where: { id: order.id },
       data: { status: "CLOSED", closedById: actor.id, closedAt: new Date(), closeReason: input.reason },
-      select: { paidAt: true, paymentMethod: true, cgst: true, sgst: true, gstPaidAt: true, items: { select: { quantityOrdered: true, quantityReceived: true, unitCost: true } } },
+      select: { paidAt: true, paymentMethod: true, cgst: true, sgst: true, gstPaidAt: true, items: { select: { quantityOrdered: true, quantityReceived: true, unitCost: true, lineTotal: true } } },
     });
     const refund = closed.paidAt && closed.paymentMethod ? refundPaise(closed) : 0;
     await recordAudit(tx, {
@@ -597,20 +634,22 @@ export type PrepaidOrder = { id: string; orderNumber: string; paidAt: Date; paym
 
 /**
  * Orders paid for when placed, in the window: what was paid for the products (every
- * ordered unit at its cost). Their GST is charged through gstPaidAt like any other order.
+ * ordered line at its cost) and the delivery charge. Their GST is charged through gstPaidAt
+ * like any other order.
  */
 export async function listPrepaidOrders(paidAt: Prisma.DateTimeNullableFilter<"PurchaseOrder">): Promise<PrepaidOrder[]> {
   const rows = await prisma.purchaseOrder.findMany({
     where: { paidAt, paymentMethod: { not: null } },
-    select: { id: true, orderNumber: true, paidAt: true, paymentMethod: true, items: { select: { quantityOrdered: true, unitCost: true } } },
+    select: { id: true, orderNumber: true, paidAt: true, paymentMethod: true, deliveryCharge: true, items: { select: { quantityOrdered: true, unitCost: true, lineTotal: true } } },
   });
   return rows.map((o) => {
     let units = 0;
     let uncostedUnits = 0;
-    let paise = 0;
+    // The delivery charge is paid with the order, along with the products.
+    let paise = toPaise(o.deliveryCharge?.toString() ?? "0");
     for (const i of o.items) {
       units += i.quantityOrdered;
-      if (i.unitCost) paise += toPaise(i.unitCost.toString()) * i.quantityOrdered;
+      if (lineHasCost(i)) paise += linePaise(i);
       else uncostedUnits += i.quantityOrdered;
     }
     return { id: o.id, orderNumber: o.orderNumber, paidAt: o.paidAt!, paymentMethod: o.paymentMethod!, units, uncostedUnits, paise };
@@ -631,7 +670,7 @@ export async function listOrderRefunds(closedAt: Prisma.DateTimeNullableFilter<"
       cgst: true,
       sgst: true,
       gstPaidAt: true,
-      items: { select: { quantityOrdered: true, quantityReceived: true, unitCost: true } },
+      items: { select: { quantityOrdered: true, quantityReceived: true, unitCost: true, lineTotal: true } },
     },
   });
   return rows

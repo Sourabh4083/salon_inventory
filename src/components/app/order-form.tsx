@@ -24,7 +24,7 @@ const DRAFT_KEY = "new-order-draft";
 const LOST_CONNECTION =
   "Couldn't reach the server. Your products are still here: check the internet and press the button again. If it keeps failing, reload the page; the products come back after a reload. The order will not be placed twice.";
 
-type OrderDraft = { requestKey: string; lines: OrderFormLine[]; notes: string; cgst: string; sgst: string; method: PaymentMethod };
+type OrderDraft = { requestKey: string; lines: OrderFormLine[]; notes: string; cgst: string; sgst: string; delivery?: string; method: PaymentMethod };
 
 function newRequestKey() {
   try {
@@ -61,7 +61,23 @@ export type OrderFormLine = {
   inStock: number;
   quantity: number;
   unitCost: string; // human-typed, e.g. "400"
+  /** What the whole line costs, e.g. "1000". */
+  lineTotal?: string;
+  /** Which of the two the owner typed; the other one is worked out from it. */
+  priceBy?: "unit" | "total";
 };
+
+const isAmount = (v: string | undefined) => Boolean(v && /^\d+(\.\d{1,2})?$/.test(v.replace(/[,\s₹]/g, "").trim()));
+const shown = (paise: number) => trimMoney(fromPaise(paise));
+
+/** The line with its other amount worked out: the total from the cost per unit, or the other way round. */
+function priced(l: OrderFormLine): OrderFormLine {
+  if (l.priceBy === "total") return { ...l, unitCost: isAmount(l.lineTotal) ? shown(Math.round(toPaise(l.lineTotal) / l.quantity)) : "" };
+  return { ...l, priceBy: "unit", lineTotal: isAmount(l.unitCost) ? shown(toPaise(l.unitCost) * l.quantity) : "" };
+}
+
+/** What the line costs in paise; the typed total wins. */
+export const formLinePaise = (l: OrderFormLine) => (l.priceBy === "total" ? toPaise(l.lineTotal) : toPaise(l.unitCost) * l.quantity);
 
 export function OrderForm({
   currencySymbol,
@@ -82,7 +98,7 @@ export function OrderForm({
   /** Costs are owner-only; the manager orders by product and quantity alone. */
   showCost: boolean;
   /** Present when editing an existing order. paymentMethod is null on an older order paid on delivery. */
-  initial?: { orderId: string; orderNumber: string; notes: string; cgst: string; sgst: string; paymentMethod: PaymentMethod | null; lines: OrderFormLine[] };
+  initial?: { orderId: string; orderNumber: string; notes: string; cgst: string; sgst: string; deliveryCharge: string; paymentMethod: PaymentMethod | null; lines: OrderFormLine[] };
 }) {
   const router = useRouter();
   // An older order is paid when it arrives, so it has nothing to choose here.
@@ -92,6 +108,7 @@ export function OrderForm({
   const [notes, setNotes] = useState(initial?.notes ?? "");
   const [cgst, setCgst] = useState(initial?.cgst ?? "");
   const [sgst, setSgst] = useState(initial?.sgst ?? "");
+  const [delivery, setDelivery] = useState(initial?.deliveryCharge ?? "");
   const [pickerOpen, setPickerOpen] = useState(false);
   // null = closed; otherwise the name typed in the picker's search box.
   const [newProductName, setNewProductName] = useState<string | null>(null);
@@ -109,10 +126,11 @@ export function OrderForm({
     draftLoaded.current = true;
     const draft = readDraft();
     if (!draft || draft.lines.length === 0) return;
-    setLines(draft.lines);
+    setLines(draft.lines.map(priced));
     setNotes(draft.notes ?? "");
     setCgst(draft.cgst ?? "");
     setSgst(draft.sgst ?? "");
+    setDelivery(draft.delivery ?? "");
     if (draft.method) setMethod(draft.method);
     setRequestKey(draft.requestKey);
     toast.info(`Your unfinished order is back (${draft.lines.length} ${draft.lines.length === 1 ? "product" : "products"})`, {
@@ -124,6 +142,7 @@ export function OrderForm({
           setNotes("");
           setCgst("");
           setSgst("");
+          setDelivery("");
           setMethod("CASH");
           setRequestKey(newRequestKey());
         },
@@ -134,25 +153,24 @@ export function OrderForm({
 
   useEffect(() => {
     if (initial || !draftLoaded.current) return;
-    writeDraft(lines.length || notes.trim() ? { requestKey, lines, notes, cgst, sgst, method } : null);
-  }, [initial, requestKey, lines, notes, cgst, sgst, method]);
+    writeDraft(lines.length || notes.trim() ? { requestKey, lines, notes, cgst, sgst, delivery, method } : null);
+  }, [initial, requestKey, lines, notes, cgst, sgst, delivery, method]);
 
-  const totals = useMemo(
-    () => ({
-      units: lines.reduce((n, l) => n + l.quantity, 0),
-      cost: lines.reduce((n, l) => n + toPaise(l.unitCost) * l.quantity, 0) + toPaise(cgst) + toPaise(sgst),
-    }),
-    [lines, cgst, sgst],
-  );
+  const totals = useMemo(() => {
+    const products = lines.reduce((n, l) => n + formLinePaise(l), 0);
+    return { units: lines.reduce((n, l) => n + l.quantity, 0), products, cost: products + toPaise(cgst) + toPaise(sgst) + (paidOnOrder ? toPaise(delivery) : 0) };
+  }, [lines, cgst, sgst, delivery, paidOnOrder]);
 
   const addProduct = (p: ProductDTO, quantity = 1) =>
     setLines((prev) => {
       const existing = prev.find((l) => l.productId === p.id);
       if (existing) return prev.map((l) => (l === existing ? { ...l, quantity: l.quantity + quantity } : l));
-      return [...prev, { productId: p.id, name: p.name, inStock: p.quantity, quantity, unitCost: p.costPrice ? trimMoney(Number(p.costPrice).toFixed(2)) : "" }];
+      return [...prev, priced({ productId: p.id, name: p.name, inStock: p.quantity, quantity, unitCost: p.costPrice ? trimMoney(Number(p.costPrice).toFixed(2)) : "", priceBy: "unit" })];
     });
 
-  const update = (productId: string, patch: Partial<OrderFormLine>) => setLines((prev) => prev.map((l) => (l.productId === productId ? { ...l, ...patch } : l)));
+  // Every change keeps the other amount in step (quantity × cost per unit = total).
+  const update = (productId: string, patch: Partial<OrderFormLine>) => setLines((prev) => prev.map((l) => (l.productId === productId ? priced({ ...l, ...patch }) : l)));
+  const amounts = (l: OrderFormLine) => (l.priceBy === "total" ? { unitCost: "", lineTotal: l.lineTotal ?? "" } : { unitCost: l.unitCost, lineTotal: "" });
   const remove = (productId: string) => setLines((prev) => prev.filter((l) => l.productId !== productId));
 
   const submit = () => {
@@ -171,7 +189,7 @@ export function OrderForm({
 
   const send = async () => {
     if (costsOnly && initial) {
-      const res = await updateOrderCostsAction(initial.orderId, { items: lines.map((l) => ({ itemId: l.itemId!, unitCost: l.unitCost })), notes, cgst, sgst });
+      const res = await updateOrderCostsAction(initial.orderId, { items: lines.map((l) => ({ itemId: l.itemId!, ...amounts(l) })), notes, cgst, sgst, deliveryCharge: paidOnOrder ? delivery : "" });
       if (!res.ok) {
         setError(res.error);
         toast.error(res.error);
@@ -181,10 +199,11 @@ export function OrderForm({
       router.push(`/orders/${initial.orderId}`);
       return;
     }
-    const payload = { items: lines.map((l) => ({ productId: l.productId, quantity: l.quantity, unitCost: showCost ? l.unitCost : "" })),
+    const payload = { items: lines.map((l) => ({ productId: l.productId, quantity: l.quantity, ...(showCost ? amounts(l) : { unitCost: "", lineTotal: "" }) })),
       notes,
       cgst: showCost ? cgst : "",
       sgst: showCost ? sgst : "",
+      deliveryCharge: showCost && paidOnOrder ? delivery : "",
       paymentMethod: method,
       ...(initial ? {} : { requestKey }),
     };
@@ -225,7 +244,7 @@ export function OrderForm({
                   <p className="truncate font-medium">{l.name}</p>
                   <p className="text-xs text-muted-foreground">{l.inStock} in stock now</p>
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-end gap-2">
                   {costsOnly ? (
                     <span className="text-sm text-muted-foreground tabular-nums">× {l.quantity}</span>
                   ) : (
@@ -249,17 +268,10 @@ export function OrderForm({
                     </div>
                   )}
                   {showCost ? (
-                    <div className="relative w-28">
-                      <span className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-sm text-muted-foreground">{currencySymbol}</span>
-                      <Input
-                        inputMode="decimal"
-                        value={l.unitCost}
-                        onChange={(e) => update(l.productId, { unitCost: e.target.value })}
-                        placeholder="Cost"
-                        className="h-10 pl-7 tabular-nums"
-                        aria-label={`Cost per unit of ${l.name}`}
-                      />
-                    </div>
+                    <>
+                      <MoneyBox label="Per unit" value={l.unitCost} onChange={(v) => update(l.productId, { unitCost: v, priceBy: "unit" })} currencySymbol={currencySymbol} aria={`Cost per unit of ${l.name}`} />
+                      <MoneyBox label="Total" value={l.lineTotal ?? ""} onChange={(v) => update(l.productId, { lineTotal: v, priceBy: "total" })} currencySymbol={currencySymbol} aria={`Total cost of ${l.name}`} />
+                    </>
                   ) : null}
                   {costsOnly ? null : (
                     <button type="button" onClick={() => remove(l.productId)} className="flex size-10 shrink-0 items-center justify-center rounded-lg text-muted-foreground hover:bg-muted hover:text-destructive" aria-label={`Remove ${l.name}`}>
@@ -275,17 +287,18 @@ export function OrderForm({
 
       {showCost ? (
         <section className="rounded-2xl border bg-card p-4 shadow-xs sm:p-5">
-          <h2 className="font-heading text-lg">GST on the bill</h2>
+          <h2 className="font-heading text-lg">{paidOnOrder ? "GST and delivery on the bill" : "GST on the bill"}</h2>
           <p className="mb-3 text-sm text-muted-foreground">
             {paidOnOrder
-              ? "Leave blank if the bill has no GST. It is paid with the order."
+              ? "Leave blank if the bill has none. They are paid with the order. The delivery charge is not added to the products' cost prices and is not given back if something never arrives."
               : costsOnly
                 ? "Leave blank if the bill has no GST. It counts as paid with the first delivery."
                 : "Leave blank if the bill has no GST. You can also fill this in when the products arrive."}
           </p>
-          <div className="grid gap-3 sm:grid-cols-2">
+          <div className={paidOnOrder ? "grid gap-3 sm:grid-cols-3" : "grid gap-3 sm:grid-cols-2"}>
             <GstInput id="order-cgst" label="CGST" value={cgst} onChange={setCgst} currencySymbol={currencySymbol} />
             <GstInput id="order-sgst" label="SGST" value={sgst} onChange={setSgst} currencySymbol={currencySymbol} />
+            {paidOnOrder ? <GstInput id="order-delivery" label="Delivery charge" value={delivery} onChange={setDelivery} currencySymbol={currencySymbol} /> : null}
           </div>
         </section>
       ) : null}
@@ -308,7 +321,7 @@ export function OrderForm({
           <div className="space-y-2">
             <div className="flex items-center justify-between gap-3 text-base">
               <span className="text-muted-foreground">Products cost</span>
-              <span className="tabular-nums">{formatMoney(fromPaise(totals.cost - toPaise(cgst) - toPaise(sgst)), currencySymbol)}</span>
+              <span className="tabular-nums">{formatMoney(fromPaise(totals.products), currencySymbol)}</span>
             </div>
             {toPaise(cgst) > 0 ? (
               <div className="flex items-center justify-between gap-3 text-base">
@@ -320,6 +333,12 @@ export function OrderForm({
               <div className="flex items-center justify-between gap-3 text-base">
                 <span className="text-muted-foreground">SGST</span>
                 <span className="tabular-nums">{formatMoney(fromPaise(toPaise(sgst)), currencySymbol)}</span>
+              </div>
+            ) : null}
+            {paidOnOrder && toPaise(delivery) > 0 ? (
+              <div className="flex items-center justify-between gap-3 text-base">
+                <span className="text-muted-foreground">Delivery charge</span>
+                <span className="tabular-nums">{formatMoney(fromPaise(toPaise(delivery)), currencySymbol)}</span>
               </div>
             ) : null}
             <div className="flex items-center justify-between gap-3 border-t pt-2">
@@ -391,6 +410,19 @@ export function PaidBy({ id, value, onChange }: { id: string; value: PaymentMeth
         <option value="CARD">Card / bank</option>
       </NativeSelect>
     </Field>
+  );
+}
+
+/** A small money box on an order line, with its label above it. */
+function MoneyBox({ label, value, onChange, currencySymbol, aria }: { label: string; value: string; onChange: (v: string) => void; currencySymbol: string; aria: string }) {
+  return (
+    <label className="block w-28">
+      <span className="mb-0.5 block text-[11px] font-medium text-muted-foreground">{label}</span>
+      <span className="relative block">
+        <span className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-sm text-muted-foreground">{currencySymbol}</span>
+        <Input inputMode="decimal" value={value} onChange={(e) => onChange(e.target.value)} placeholder="0" className="h-10 pl-7 tabular-nums" aria-label={aria} />
+      </span>
+    </label>
   );
 }
 

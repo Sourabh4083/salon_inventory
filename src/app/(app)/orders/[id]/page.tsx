@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { ArrowLeft, History } from "lucide-react";
+import { ArrowLeft, FileDown, History } from "lucide-react";
 import { requirePermissionPage } from "@/lib/auth/guards";
 import { getSettings } from "@/lib/services/settings";
 import { getOrder, orderForViewer } from "@/lib/services/orders";
@@ -57,6 +57,11 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
             Everything on this order has been received and added to stock.
           </p>
         ) : null}
+        <div className="mb-3 flex flex-wrap items-center gap-2">
+          <Button variant="outline" size="lg" className="h-11" render={<a href={`/orders/${order.id}/pdf`} download />}>
+            <FileDown /> Download order bill (PDF)
+          </Button>
+        </div>
         <OrderActions order={order} role={user.role} currencySymbol={sym} />
       </div>
 
@@ -93,7 +98,14 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                 </td>
                 {showCost ? (
                   <td className="px-4 py-3 text-right tabular-nums text-muted-foreground">
-                    {i.unitCost ? `${formatMoney(i.unitCost, sym)} × ${i.quantityOrdered}` : "—"}
+                    {i.unitCost && i.lineTotal ? (
+                      <>
+                        {formatMoney(i.unitCost, sym)} × {i.quantityOrdered}
+                        <span className="block font-medium text-foreground">{formatMoney(i.lineTotal, sym)}</span>
+                      </>
+                    ) : (
+                      "—"
+                    )}
                   </td>
                 ) : null}
               </tr>
@@ -101,7 +113,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
           </tbody>
           <tfoot className="border-t bg-muted/30 font-semibold">
             {showCost
-              ? ([["CGST", order.cgst], ["SGST", order.sgst]] as const).map(([label, amount]) =>
+              ? ([["CGST", order.cgst], ["SGST", order.sgst], ["Delivery charge", order.deliveryCharge]] as const).map(([label, amount]) =>
                   amount ? (
                     <tr key={label} className="font-normal text-muted-foreground">
                       <td className="px-4 py-2" colSpan={4}>{label}</td>

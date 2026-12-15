@@ -284,6 +284,8 @@ export const orderItemSchema = z.object({
   productId: z.string().min(1),
   quantity: positiveQuantityInput,
   unitCost: moneyInput,
+  /** The amount paid for the whole line; when given it wins and the cost per unit follows from it. */
+  lineTotal: moneyInput,
 });
 
 export const orderCreateSchema = z.object({
@@ -292,6 +294,8 @@ export const orderCreateSchema = z.object({
   /** GST amounts from the supplier's bill; blank when the bill has no GST. */
   cgst: moneyInput,
   sgst: moneyInput,
+  /** Delivery charge on the supplier's bill; paid with the order, never refunded. */
+  deliveryCharge: moneyInput,
   /** How the order was paid for; the money leaves cash/bank when it is placed. */
   paymentMethod: z.enum(PAYMENT_METHODS).default("CASH"),
   /** New orders only: one key per order screen, so a retry after a lost connection doesn't place it twice. */
@@ -302,10 +306,11 @@ export type OrderCreateData = z.output<typeof orderCreateSchema>;
 
 /** Owner: fixing the money on an order that already had deliveries. Quantities and stock stay as they are. */
 export const orderCostsSchema = z.object({
-  items: z.array(z.object({ itemId: z.string().min(1), unitCost: moneyInput })).max(200),
+  items: z.array(z.object({ itemId: z.string().min(1), unitCost: moneyInput, lineTotal: moneyInput })).max(200),
   notes: optionalText(500),
   cgst: moneyInput,
   sgst: moneyInput,
+  deliveryCharge: moneyInput,
 });
 export type OrderCostsInput = z.input<typeof orderCostsSchema>;
 export type OrderCostsData = z.output<typeof orderCostsSchema>;

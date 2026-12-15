@@ -388,6 +388,8 @@ model PurchaseOrder {
   sgst             Decimal?       @db.Decimal(12, 2)
   gstPaidAt        DateTime?      @db.Timestamptz(3)
   gstPaymentMethod PaymentMethod?
+  /// Delivery charge on the supplier's bill. Paid with the order; never refunded; not part of product cost prices.
+  deliveryCharge   Decimal?       @db.Decimal(12, 2)
   /// Made by the order screen once per new order. Pressing Place order again after a lost
   /// connection sends the same key, so the order is not placed (and paid for) twice.
   requestKey       String?        @unique
@@ -411,6 +413,9 @@ model PurchaseOrderItem {
   quantityOrdered  Int
   quantityReceived Int      @default(0)
   unitCost         Decimal? @db.Decimal(12, 2)
+  /// The exact amount paid for the line (₹1000 for 3 stays ₹1000; unitCost shows 333.33).
+  /// Null on older lines, which cost unitCost × quantityOrdered.
+  lineTotal        Decimal? @db.Decimal(12, 2)
   sortOrder        Int      @default(0)
 
   purchaseOrder PurchaseOrder @relation(fields: [purchaseOrderId], references: [id], onDelete: Cascade)

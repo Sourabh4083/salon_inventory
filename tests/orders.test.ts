@@ -432,3 +432,93 @@ describe("fixing the amounts on a received order", () => {
     await expect(updateOrderCosts(o.id, costs([{ itemId: o.items[0].id, unitCost: "1" }]), manager)).rejects.toThrow(/owner/i);
   });
 });
+
+describe("quantity, cost per unit and total; delivery charge", () => {
+  it("keeps a typed line total exactly and works out the cost per unit from it", async () => {
+    const a = await product("Total Typed");
+    const b = await product("Unit Typed");
+    const o = await createOrder(
+      orderCreateSchema.parse({ items: [{ productId: a.id, quantity: 3, lineTotal: "1000" }, { productId: b.id, quantity: 4, unitCost: "25.50" }] }),
+      owner,
+    );
+    expect(o.items.map((i) => [i.unitCost, i.lineTotal])).toEqual([
+      ["333.33", "1000.00"],
+      ["25.50", "102.00"],
+    ]);
+    expect(o.totalCost).toBe("1102.00");
+    // Both typed and matching is fine; both typed and far apart is refused.
+    await expect(
+      createOrder(orderCreateSchema.parse({ items: [{ productId: a.id, quantity: 3, unitCost: "333.33", lineTotal: "1000" }] }), owner),
+    ).resolves.toMatchObject({ totalCost: "1000.00" });
+    await expect(createOrder(orderCreateSchema.parse({ items: [{ productId: a.id, quantity: 3, unitCost: "300", lineTotal: "1000" }] }), owner)).rejects.toThrow(/don't match/);
+    // Stock arrives at the rounded cost per unit.
+    await receiveOrder(receive(o.id, "ALL"), owner);
+    expect((await getProduct(a.id))?.costPrice).toBe("333.33");
+  });
+
+  it("delivery is paid with the order, counts as money spent, and is not given back on close", async () => {
+    const start = new Date();
+    const p = await product("Delivered Thing");
+    const o = await createOrder(
+      orderCreateSchema.parse({ items: [{ productId: p.id, quantity: 4, lineTotal: "1000" }], cgst: "45", sgst: "45", deliveryCharge: "150" }),
+      owner,
+    );
+    expect(o.deliveryCharge).toBe("150.00");
+    expect(o.totalCost).toBe("1240.00");
+    const report = await getPurchaseReport({ from: start, to: new Date() });
+    expect(report.orders.find((x) => x.orderId === o.id)).toMatchObject({ amount: "1240.00" });
+
+    // 1 of 4 never came: back comes a quarter of the line (250) and of the GST (22.50); delivery stays paid.
+    await receiveOrder(receive(o.id, [{ itemId: o.items[0].id, quantity: 3 }]), owner);
+    const closed = await closeOrder({ orderId: o.id, reason: "One short" }, owner);
+    expect(closed.refund).toBe("272.50");
+    const after = await getPurchaseReport({ from: start, to: new Date() });
+    expect(after.orders.find((x) => x.orderId === o.id)).toMatchObject({ amount: "967.50" });
+  });
+
+  it("a manager can't set delivery or totals, and never sees them", async () => {
+    const p = await product("Manager Delivery", { costPrice: "50" });
+    const o = await createOrder(orderCreateSchema.parse({ items: [{ productId: p.id, quantity: 2, lineTotal: "999" }], deliveryCharge: "100" }), manager);
+    const full = (await getOrder(o.id))!;
+    expect(full.deliveryCharge).toBeNull();
+    expect(full.items[0]).toMatchObject({ unitCost: "50.00", lineTotal: "100.00" });
+    const seen = orderForViewer(full, "MANAGER");
+    expect([seen.deliveryCharge, seen.items[0].unitCost, seen.items[0].lineTotal, seen.totalCost]).toEqual([null, null, null, null]);
+  });
+
+  it("the owner can fix a line total and the delivery charge after the products arrived", async () => {
+    const p = await product("Fix Total");
+    const o = await createOrder(orderCreateSchema.parse({ items: [{ productId: p.id, quantity: 3, unitCost: "300" }] }), owner);
+    await receiveOrder(receive(o.id, "ALL"), owner);
+    const fixed = await updateOrderCosts(o.id, orderCostsSchema.parse({ items: [{ itemId: o.items[0].id, lineTotal: "1000" }], deliveryCharge: "60" }), owner);
+    expect(fixed.items[0]).toMatchObject({ unitCost: "333.33", lineTotal: "1000.00" });
+    expect(fixed.totalCost).toBe("1060.00");
+    expect((await prisma.stockMovement.findFirst({ where: { purchaseOrderId: o.id } }))?.unitCost?.toFixed(2)).toBe("333.33");
+  });
+
+  it("an older line without a saved total still costs unit cost × quantity", async () => {
+    const p = await product("Old Line");
+    const o = await createOrder(orderCreateSchema.parse({ items: [{ productId: p.id, quantity: 5, unitCost: "40" }] }), owner);
+    await prisma.purchaseOrderItem.updateMany({ where: { purchaseOrderId: o.id }, data: { lineTotal: null } });
+    expect((await getOrder(o.id))!.totalCost).toBe("200.00");
+  });
+});
+
+describe("order bill PDF", () => {
+  it("renders an A4 PDF for the owner and a copy without prices for the manager, over several pages", async () => {
+    const { renderOrderPdf } = await import("@/lib/order-pdf");
+    const { PDFDocument } = await import("pdf-lib");
+    const items = [];
+    for (let n = 0; n < 45; n++) items.push({ productId: (await product(`PDF Product ${n} with a fairly long name to wrap`)).id, quantity: n + 1, unitCost: "10" });
+    const o = await createOrder(orderCreateSchema.parse({ items, notes: "Ravi Traders, Raipur", deliveryCharge: "80" }), owner);
+
+    const full = await renderOrderPdf(o, "Test Salon", "₹", true);
+    const copy = await renderOrderPdf(orderForViewer(o, "MANAGER"), "Test Salon", "₹", false);
+    for (const bytes of [full, copy]) {
+      expect(Buffer.from(bytes.slice(0, 5)).toString()).toBe("%PDF-");
+      const doc = await PDFDocument.load(bytes);
+      expect(doc.getPageCount()).toBeGreaterThan(1);
+      expect(Math.round(doc.getPage(0).getWidth())).toBe(595);
+    }
+  });
+});
