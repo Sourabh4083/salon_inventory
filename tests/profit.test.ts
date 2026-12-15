@@ -166,8 +166,8 @@ describe("money the owners take", () => {
     const range = { from: startOfDay(new Date()), to: endOfDay(new Date()) };
     const before = await getProfitReport(range);
 
-    await setOwnerNames(["Akshay"], owner.id);
-    await addOwnerWithdrawal(ownerWithdrawalSchema.parse({ ownerName: "Akshay", amount: "500" }), owner);
+    await setOwnerNames(["Owner"], owner.id);
+    await addOwnerWithdrawal(ownerWithdrawalSchema.parse({ ownerName: "Owner", amount: "500" }), owner);
 
     const after = await getProfitReport(range);
     expect([after.sales, after.spent, after.profit]).toEqual([before.sales, before.spent, before.profit]);

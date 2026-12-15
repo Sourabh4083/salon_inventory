@@ -170,7 +170,7 @@ async function main() {
   const owner = await prisma.user.upsert({
     where: { email: "owner@salon.local" },
     update: {},
-    create: { name: "Akshay Kumar", email: "owner@salon.local", passwordHash: await hashPassword(OWNER_PASSWORD), role: "OWNER" },
+    create: { name: "Owner", email: "owner@salon.local", passwordHash: await hashPassword(OWNER_PASSWORD), role: "OWNER" },
   });
   const manager = await prisma.user.upsert({
     where: { email: "manager@salon.local" },
