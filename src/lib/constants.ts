@@ -53,6 +53,8 @@ export const SHOP_PHONE = "7224952390";
 export const SHARE_LINK_DAYS = 10;
 /** The salon's online shop, mentioned in every bill message. */
 export const SHOP_ONLINE_URL = "https://blue-heaven-nine.vercel.app/";
+/** The salon's Google review page, asked for in every bill message. */
+export const SHOP_REVIEW_URL = "https://g.page/r/CcFmm7C2s21LEBE/review";
 
 /* ---------- Servicing reminders (Customers page) ---------- */
 

@@ -6,7 +6,7 @@ import { getBillMessage, setBillMessage } from "@/lib/services/settings";
 import { billMessageSchema } from "@/lib/validation/schemas";
 import { renderBillPdf } from "@/lib/bill-pdf";
 import { maskPhone } from "@/lib/phone";
-import { SHARE_LINK_DAYS, SHOP_ONLINE_URL } from "@/lib/constants";
+import { SHARE_LINK_DAYS, SHOP_ONLINE_URL, SHOP_REVIEW_URL } from "@/lib/constants";
 import { billCreateSchema } from "@/lib/validation/schemas";
 import { seedBasics } from "./helpers";
 import type { SessionUser } from "@/lib/auth/session";
@@ -115,6 +115,7 @@ describe("WhatsApp message", () => {
     expect(msg).toContain("*Total: ₹1,100* (Paid by UPI)");
     expect(msg).toContain("https://example.test/b/abc");
     expect(msg).toContain(SHOP_ONLINE_URL);
+    expect(msg).toContain(`would love your feedback. Post a review to our profile:\n${SHOP_REVIEW_URL}`);
     expect(msg).not.toContain("Balance due");
   });
 

@@ -1,5 +1,5 @@
 import type { BillDTO } from "@/lib/services/billing";
-import { SHARE_LINK_DAYS, SHOP_ONLINE_URL } from "@/lib/constants";
+import { SHARE_LINK_DAYS, SHOP_ONLINE_URL, SHOP_REVIEW_URL } from "@/lib/constants";
 import { formatDate, formatMoney } from "@/lib/format";
 import { paymentMethodsLabel } from "@/components/app/bill-badges";
 
@@ -23,6 +23,9 @@ export const DEFAULT_BILL_MESSAGE = [
   "★ Shop our products online:",
   "{online_shop}",
   "",
+  "BLUE HEAVEN - Wig hub & Unisex Salon would love your feedback. Post a review to our profile:",
+  "{review_link}",
+  "",
   "See you again soon!",
 ].join("\n");
 
@@ -36,6 +39,7 @@ export const BILL_PLACEHOLDERS: { key: string; meaning: string }[] = [
   { key: "{link}", meaning: "link to view / download the bill (needed)" },
   { key: "{link_days}", meaning: "how many days the link works" },
   { key: "{online_shop}", meaning: "your online shop link" },
+  { key: "{review_link}", meaning: "your Google review link" },
 ];
 
 /** The customer gets no bill without the link, so the text has to keep it. */
@@ -64,6 +68,7 @@ export function buildBillWhatsappMessage(bill: BillForMessage, billUrl: string, 
     link: billUrl,
     link_days: String(SHARE_LINK_DAYS),
     online_shop: SHOP_ONLINE_URL,
+    review_link: SHOP_REVIEW_URL,
   };
-  return template.replace(/\{(name|shop|bill_no|date|items|total|link|link_days|online_shop)\}/g, (_, key: string) => values[key]);
+  return template.replace(/\{(name|shop|bill_no|date|items|total|link|link_days|online_shop|review_link)\}/g, (_, key: string) => values[key]);
 }
