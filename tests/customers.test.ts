@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { prisma } from "@/lib/db";
 import { cancelBill, createBill, listBills } from "@/lib/services/billing";
-import { getCustomerHistory, searchCustomers } from "@/lib/services/customers";
+import { getCustomerHistory, searchCustomers, updateCustomer } from "@/lib/services/customers";
 import { billCreateSchema } from "@/lib/validation/schemas";
 import { seedBasics } from "./helpers";
 import type { SessionUser } from "@/lib/auth/session";
@@ -39,6 +39,14 @@ describe("remembering customers", () => {
     expect((await searchCustomers("pri")).map((c) => c.phoneKey).sort()).toEqual(["9123456789", "9876543210"]);
     expect((await searchCustomers("91234")).map((c) => c.name)).toEqual(["Pritam"]);
     expect(await searchCustomers("p")).toEqual([]);
+  });
+
+  it("suggests the name saved on the Customers page, not the old one on bills", async () => {
+    await bill("Sunita", "9822222222");
+    await updateCustomer("9822222222", { name: "Sunita Verma", tags: [], notes: null, birthday: null, servicesElsewhere: false }, owner);
+
+    expect((await searchCustomers("9822"))[0].name).toBe("Sunita Verma");
+    expect((await searchCustomers("verma"))[0]).toMatchObject({ phoneKey: "9822222222", name: "Sunita Verma", visits: 1 });
   });
 
   it("leaves cancelled bills out", async () => {

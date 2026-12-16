@@ -59,33 +59,55 @@ export async function searchCustomers(query: string, limit = 6): Promise<Custome
   const or: Prisma.BillWhereInput[] = [{ customerName: { contains: q, mode: "insensitive" } }];
   if (digits.length >= 3) or.push({ customerPhoneKey: { contains: digits.slice(-10) } });
 
-  const rows = await prisma.bill.findMany({
-    where: { ...VISITED, OR: or },
-    orderBy: { createdAt: "desc" },
-    select: { customerName: true, customerPhone: true, customerPhoneKey: true },
-    take: 200,
-  });
+  const customerOr: Prisma.CustomerWhereInput[] = [{ name: { contains: q, mode: "insensitive" } }];
+  if (digits.length >= 3) customerOr.push({ phoneKey: { contains: digits.slice(-10) } });
+
+  const [rows, saved] = await Promise.all([
+    prisma.bill.findMany({
+      where: { ...VISITED, OR: or },
+      orderBy: { createdAt: "desc" },
+      select: { customerName: true, customerPhone: true, customerPhoneKey: true },
+      take: 200,
+    }),
+    // A name changed on the Customers page is found by its new name too.
+    prisma.customer.findMany({ where: { OR: customerOr }, select: { phoneKey: true }, take: 50 }),
+  ]);
   // The newest bill gives the name and number as last written.
   const latest = new Map<string, { name: string | null; phone: string }>();
   for (const r of rows) {
-    if (!latest.has(r.customerPhoneKey!) && latest.size < limit) latest.set(r.customerPhoneKey!, { name: r.customerName, phone: r.customerPhone ?? r.customerPhoneKey! });
+    if (!latest.has(r.customerPhoneKey!)) latest.set(r.customerPhoneKey!, { name: r.customerName, phone: r.customerPhone ?? r.customerPhoneKey! });
   }
-  if (!latest.size) return [];
+  const keys = [...new Set([...latest.keys(), ...saved.map((c) => c.phoneKey)])];
+  if (!keys.length) return [];
 
-  const stats = await prisma.bill.groupBy({
-    by: ["customerPhoneKey"],
-    where: { ...VISITED, customerPhoneKey: { in: [...latest.keys()] } },
-    _count: { _all: true },
-    _max: { createdAt: true },
-  });
-  const byKey = new Map(stats.map((s) => [s.customerPhoneKey!, s]));
-  return [...latest].map(([key, c]) => ({
-    phoneKey: key,
-    name: c.name,
-    phone: c.phone,
-    visits: byKey.get(key)?._count._all ?? 0,
-    lastVisit: (byKey.get(key)?._max.createdAt ?? new Date()).toISOString(),
-  }));
+  const [stats, customers] = await Promise.all([
+    prisma.bill.groupBy({
+      by: ["customerPhoneKey"],
+      where: { ...VISITED, customerPhoneKey: { in: keys } },
+      _count: { _all: true },
+      _max: { createdAt: true },
+    }),
+    prisma.customer.findMany({ where: { phoneKey: { in: keys } }, select: { phoneKey: true, name: true, phone: true } }),
+  ]);
+  const byCustomer = new Map(customers.map((c) => [c.phoneKey, c]));
+  // Only people who have been billed, most recent visit first. The saved customer's name and
+  // number win over old bills, so a rename on the Customers page shows up here.
+  return stats
+    .filter((s) => s._count._all > 0)
+    .sort((a, b) => (b._max.createdAt?.getTime() ?? 0) - (a._max.createdAt?.getTime() ?? 0))
+    .slice(0, limit)
+    .map((s) => {
+      const key = s.customerPhoneKey!;
+      const c = byCustomer.get(key);
+      const fromBill = latest.get(key);
+      return {
+        phoneKey: key,
+        name: c?.name ?? fromBill?.name ?? null,
+        phone: c?.phone ?? fromBill?.phone ?? key,
+        visits: s._count._all,
+        lastVisit: (s._max.createdAt ?? new Date()).toISOString(),
+      };
+    });
 }
 
 /** How often a customer has come, what they still owe, and their latest bills. */
