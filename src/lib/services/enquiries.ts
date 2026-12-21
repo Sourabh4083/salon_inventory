@@ -1,6 +1,6 @@
 import { prisma } from "@/lib/db";
 import type { Prisma } from "@/generated/prisma/client";
-import type { CallResult, EnquiryKind, EnquiryStatus } from "@/generated/prisma/enums";
+import type { CallResult, EnquiryKind, EnquiryStatus, LeadSource } from "@/generated/prisma/enums";
 import { AppError } from "@/lib/errors";
 import { can } from "@/lib/permissions";
 import { recordAudit } from "@/lib/services/audit";
@@ -35,6 +35,8 @@ export type EnquiryCallDTO = {
   followUpOn: string | null;
   calledAt: string;
   calledByName: string;
+  /** Set from a WhatsApp chat rather than a phone call. */
+  viaChat: boolean;
 };
 
 export type EnquiryDTO = {
@@ -62,6 +64,9 @@ export type EnquiryDTO = {
   lastServiceAt: string | null;
   /** SERVICE / REPLACE: 9 months after buying. */
   replaceOn: string | null;
+  /** Where this number first came from (the customer record), e.g. a WhatsApp ad; null when unknown or not looked up. */
+  source: LeadSource | null;
+  adHeadline: string | null;
   calls: EnquiryCallDTO[];
 };
 
@@ -94,6 +99,8 @@ function toEnquiryDTO(e: EnquiryRow): EnquiryDTO {
     serviceOn: e.kind === "SERVICE" && e.cycleStart ? addDaysInZone(e.cycleStart, SERVICE_EVERY_DAYS).toISOString() : null,
     lastServiceAt: e.kind === "REPLACE" && e.cycleStart && e.sourceBill && e.cycleStart.getTime() !== e.sourceBill.createdAt.getTime() ? e.cycleStart.toISOString() : null,
     replaceOn: e.kind !== "LEAD" && e.sourceBill ? addMonthsInZone(e.sourceBill.createdAt, REPLACE_AFTER_MONTHS).toISOString() : null,
+    source: null,
+    adHeadline: null,
     calls: e.calls.map((c) => ({
       id: c.id,
       result: c.result,
@@ -101,6 +108,7 @@ function toEnquiryDTO(e: EnquiryRow): EnquiryDTO {
       followUpOn: c.followUpOn?.toISOString() ?? null,
       calledAt: c.calledAt.toISOString(),
       calledByName: c.calledBy.name,
+      viaChat: c.viaChat,
     })),
   };
 }
@@ -192,6 +200,17 @@ export async function rollOverDueReplacements(now = new Date()): Promise<number>
   return due.length;
 }
 
+/** DTOs for a list, with where each number first came from (one lookup for the whole list). */
+async function toEnquiryDTOs(rows: EnquiryRow[]): Promise<EnquiryDTO[]> {
+  const keys = [...new Set(rows.map((r) => r.phoneKey))];
+  const customers = keys.length ? await prisma.customer.findMany({ where: { phoneKey: { in: keys } }, select: { phoneKey: true, source: true, adHeadline: true } }) : [];
+  const byKey = new Map(customers.map((c) => [c.phoneKey, c]));
+  return rows.map((r) => {
+    const c = byKey.get(r.phoneKey);
+    return { ...toEnquiryDTO(r), source: c?.source ?? null, adHeadline: c?.adHeadline ?? null };
+  });
+}
+
 export type EnquiryPage = { items: EnquiryDTO[]; total: number; page: number; pageSize: number; pageCount: number };
 
 export async function listEnquiries(params: { tab: CallsTab; search?: string; page?: number; pageSize?: number }, actor: SessionUser, now = new Date()): Promise<EnquiryPage> {
@@ -206,7 +225,7 @@ export async function listEnquiries(params: { tab: CallsTab; search?: string; pa
     // The day's call list is short; its order mixes two dates, so sort it here.
     const rows = (await prisma.enquiry.findMany({ where, include: enquiryInclude, take: 1000 })).sort(todayOrder);
     return {
-      items: rows.slice((page - 1) * pageSize, page * pageSize).map(toEnquiryDTO),
+      items: await toEnquiryDTOs(rows.slice((page - 1) * pageSize, page * pageSize)),
       total: rows.length,
       page,
       pageSize,
@@ -220,7 +239,7 @@ export async function listEnquiries(params: { tab: CallsTab; search?: string; pa
     prisma.enquiry.findMany({ where, orderBy, include: enquiryInclude, skip: (page - 1) * pageSize, take: pageSize }),
     prisma.enquiry.count({ where }),
   ]);
-  return { items: rows.map(toEnquiryDTO), total, page, pageSize, pageCount: Math.max(1, Math.ceil(total / pageSize)) };
+  return { items: await toEnquiryDTOs(rows), total, page, pageSize, pageCount: Math.max(1, Math.ceil(total / pageSize)) };
 }
 
 export async function callsTabCounts(actor: SessionUser, now = new Date()): Promise<Record<CallsTab, number>> {
@@ -299,7 +318,7 @@ const RESULT_TEXT: Record<CallResult, string> = {
   WHATSAPP_SENT: "WhatsApp sent",
 };
 
-export async function logCall(input: CallLogData, actor: SessionUser, now = new Date()): Promise<EnquiryDTO> {
+export async function logCall(input: CallLogData, actor: SessionUser, now = new Date(), opts: { viaChat?: boolean } = {}): Promise<EnquiryDTO> {
   assertCan(actor);
   const today = startOfDay(now);
   if (input.date && input.date < today) throw new AppError("The date cannot be in the past.");
@@ -317,13 +336,13 @@ export async function logCall(input: CallLogData, actor: SessionUser, now = new 
     const existing = await tx.enquiry.findUnique({ where: { id: input.enquiryId } });
     if (!existing) throw new AppError("Enquiry not found.", "NOT_FOUND");
     if (!OPEN_STATUSES.includes(existing.status)) throw new AppError("This enquiry is already closed.");
-    await tx.enquiryCall.create({ data: { enquiryId: existing.id, result: input.result, note: input.note, followUpOn, calledById: actor.id, calledAt: now } });
+    await tx.enquiryCall.create({ data: { enquiryId: existing.id, result: input.result, note: input.note, followUpOn, calledById: actor.id, calledAt: now, viaChat: opts.viaChat ?? false } });
     const enquiry = await tx.enquiry.update({ where: { id: existing.id }, data, include: enquiryInclude });
     await recordAudit(tx, {
       action: "ENQUIRY_CALL_LOGGED",
       entityType: "Enquiry",
       entityId: existing.id,
-      summary: `Called ${label(enquiry)}: ${RESULT_TEXT[input.result]}`,
+      summary: `${opts.viaChat ? "On WhatsApp with" : "Called"} ${label(enquiry)}: ${RESULT_TEXT[input.result]}`,
       actorId: actor.id,
     });
     return enquiry;

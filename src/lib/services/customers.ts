@@ -143,9 +143,12 @@ export async function getCustomerHistory(phoneKey: string, recent = 5): Promise<
 export type CustomerTouch = {
   phone: string | null | undefined;
   name?: string | null;
-  /** Used only when this number is new. */
+  /** Used only when this number is new: the first contact decides the source. */
   source: LeadSource;
   at: Date;
+  /** WHATSAPP_AD: the Meta ad they messaged from (kept only when the number is new). */
+  adId?: string | null;
+  adHeadline?: string | null;
   /** "override": a name typed by staff replaces the stored one; "fill": only used when there is none. */
   nameMode?: "override" | "fill";
 };
@@ -159,7 +162,7 @@ export async function recordCustomer(tx: Tx, t: CustomerTouch): Promise<string |
   if (!key || !t.phone) return null;
   const name = t.name?.trim() || null;
   await tx.customer.createMany({
-    data: [{ phoneKey: key, phone: t.phone.trim(), name, source: t.source, firstContactAt: t.at }],
+    data: [{ phoneKey: key, phone: t.phone.trim(), name, source: t.source, firstContactAt: t.at, adId: t.adId ?? null, adHeadline: t.adHeadline ?? null }],
     skipDuplicates: true,
   });
   const c = await tx.customer.findUniqueOrThrow({ where: { phoneKey: key }, select: { id: true, name: true, phone: true, firstContactAt: true } });
@@ -203,6 +206,9 @@ export type CustomerRowDTO = {
   spent: string | null;
   owes: string;
   servicesElsewhere: boolean;
+  /** How they first found the shop; only a WhatsApp ad is shown (with its headline). */
+  source: LeadSource;
+  adHeadline: string | null;
   reminder: CustomerReminderDTO | null;
 };
 
@@ -217,6 +223,8 @@ type CustomerSqlRow = {
   name: string | null;
   tags: string[];
   servicesElsewhere: boolean;
+  source: LeadSource;
+  adHeadline: string | null;
   visits: number;
   firstVisit: Date;
   lastVisit: Date;
@@ -319,7 +327,7 @@ export async function listCustomers(params: CustomerListParams, actor: SessionUs
 
   const rows = await prisma.$queryRaw<CustomerSqlRow[]>`
     ${CUSTOMER_STATS_SQL}
-    SELECT c.id, c."phoneKey", c.phone, c.name, c.tags, c."servicesElsewhere",
+    SELECT c.id, c."phoneKey", c.phone, c.name, c.tags, c."servicesElsewhere", c.source, c."adHeadline",
            s.visits, s.first_visit AS "firstVisit", s.last_visit AS "lastVisit", s.spent, s.owes,
            d.id AS "dueId", d.kind AS "dueKind", d.status AS "dueStatus", d.due_on AS "dueOn", d.bought_at AS "dueBoughtAt", d.repl_sent AS "replSent",
            COUNT(*) OVER () AS total
@@ -345,6 +353,8 @@ export async function listCustomers(params: CustomerListParams, actor: SessionUs
       spent: money ? fromPaise(toPaise(r.spent ?? "0")) : null,
       owes: fromPaise(toPaise(r.owes ?? "0")),
       servicesElsewhere: r.servicesElsewhere,
+      source: r.source,
+      adHeadline: r.adHeadline,
       reminder: toReminder(r, now),
     })),
     total,
@@ -398,7 +408,7 @@ export async function getCustomerProfile(key: string, actor: SessionUser, now = 
   assertView(actor);
   const [row] = await prisma.$queryRaw<CustomerSqlRow[]>`
     ${CUSTOMER_STATS_SQL}
-    SELECT c.id, c."phoneKey", c.phone, c.name, c.tags, c."servicesElsewhere",
+    SELECT c.id, c."phoneKey", c.phone, c.name, c.tags, c."servicesElsewhere", c.source, c."adHeadline",
            s.visits, s.first_visit AS "firstVisit", s.last_visit AS "lastVisit", s.spent, s.owes,
            d.id AS "dueId", d.kind AS "dueKind", d.status AS "dueStatus", d.due_on AS "dueOn", d.bought_at AS "dueBoughtAt", d.repl_sent AS "replSent",
            1::bigint AS total
@@ -471,6 +481,8 @@ export async function getCustomerProfile(key: string, actor: SessionUser, now = 
     spent: money ? fromPaise(spentPaise) : null,
     owes: fromPaise(toPaise(row.owes ?? "0")),
     servicesElsewhere: row.servicesElsewhere,
+    source: row.source,
+    adHeadline: row.adHeadline,
     reminder: toReminder(row, now),
     notes: customer.notes,
     birthday: customer.birthday?.toISOString() ?? null,

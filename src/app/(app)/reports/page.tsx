@@ -1,12 +1,14 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { Landmark, PiggyBank, Receipt, Wallet } from "lucide-react";
+import { Landmark, Megaphone, PiggyBank, Receipt, Wallet } from "lucide-react";
 import { requirePermissionPage } from "@/lib/auth/guards";
 import { getOwnerNames, getSettings } from "@/lib/services/settings";
 import { getProfitReport } from "@/lib/services/profit";
 import { getBalances, getMoneyMovement, getOwnerWithdrawals, listMoneyEntries } from "@/lib/services/cashbook";
 import { listExpenses } from "@/lib/services/expenses";
 import { getPurchaseReport } from "@/lib/services/orders";
+import { getMarketingReport } from "@/lib/services/marketing";
+import { MarketingView } from "@/components/app/marketing-view";
 import { DownloadExcelButton } from "@/components/app/download-excel-button";
 import { resolveRange, toDateParam } from "@/lib/dates";
 import { formatDate, formatMoney, formatNumber } from "@/lib/format";
@@ -18,7 +20,7 @@ import { cn } from "@/lib/utils";
 
 export const metadata: Metadata = { title: "Sales Reports" };
 
-const VIEWS = ["sales", "spent", "profit", "cash"] as const;
+const VIEWS = ["sales", "spent", "profit", "cash", "marketing"] as const;
 type View = (typeof VIEWS)[number];
 
 export default async function ReportsPage({ searchParams }: { searchParams: Promise<{ range?: string; from?: string; to?: string; view?: string }> }) {
@@ -26,12 +28,13 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
   const params = await searchParams;
   const range = resolveRange(params);
   const view: View = VIEWS.includes(params.view as View) ? (params.view as View) : "sales";
-  const [settings, p, balances, spentDetails, cashDetails] = await Promise.all([
+  const [settings, p, balances, spentDetails, cashDetails, marketing] = await Promise.all([
     getSettings(),
     getProfitReport(range),
     getBalances(),
     view === "spent" ? Promise.all([listExpenses({ from: range.from, to: range.to, pageSize: 100 }, user), getPurchaseReport(range)]) : null,
     view === "cash" ? Promise.all([getMoneyMovement(range), listMoneyEntries(range), getOwnerWithdrawals(range), getOwnerNames()]) : null,
+    getMarketingReport(range),
   ]);
   const sym = settings.currencySymbol;
   const money = (v: string) => formatMoney(v, sym);
@@ -60,6 +63,14 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
       icon: Landmark,
       tone: "text-sky-700 dark:text-sky-300 bg-sky-100 dark:bg-sky-500/15",
     },
+    {
+      view: "marketing" as const,
+      label: "Customers who came",
+      value: formatNumber(marketing.totals.came),
+      sub: `${formatNumber(marketing.adCustomers)} from ads`,
+      icon: Megaphone,
+      tone: "text-fuchsia-700 dark:text-fuchsia-300 bg-fuchsia-100 dark:bg-fuchsia-500/15",
+    },
   ];
 
   return (
@@ -71,7 +82,7 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
       />
       <ReportRangePicker active={range.key} from={toDateParam(range.from)} to={toDateParam(range.to)} view={view} />
 
-      <nav aria-label="Report" className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+      <nav aria-label="Report" className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
         {cards.map((k) => (
           <Link
             key={k.view}
@@ -94,6 +105,7 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
       {view === "sales" ? <SalesView p={p} sym={sym} billsHref={range.key === "custom" ? "/billing" : `/billing?range=${range.key}`} /> : null}
       {spentDetails ? <SpentView p={p} sym={sym} expenses={spentDetails[0]} purchases={spentDetails[1]} expensesHref={`/expenses?${rangeQuery}`} /> : null}
       {view === "profit" ? <ProfitView p={p} sym={sym} spentHref={hrefFor("spent")} /> : null}
+      {view === "marketing" ? <MarketingView m={marketing} sym={sym} rangeLabel={sameDay ? `on ${rangeLabel}` : `between ${rangeLabel}`} /> : null}
       {cashDetails ? <MoneyView balances={balances} movement={cashDetails[0]} entries={cashDetails[1]} taken={cashDetails[2]} ownerNames={cashDetails[3]} sym={sym} rangeLabel={rangeLabel} /> : null}
     </div>
   );

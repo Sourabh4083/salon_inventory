@@ -26,7 +26,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 
-type Values = { amount: string; description: string; spentOn: string; paymentMethod: PaymentMethod };
+type Values = { amount: string; description: string; spentOn: string; paymentMethod: PaymentMethod; forAds: boolean };
 
 function ExpenseFields({
   values,
@@ -64,11 +64,20 @@ function ExpenseFields({
           <Input id={`${id}-date`} type="date" className="h-11" value={values.spentOn} max={toDateParam(new Date())} onChange={(e) => set({ spentOn: e.target.value })} />
         </Field>
       ) : null}
+      {isOwner ? (
+        <label className="flex min-h-11 cursor-pointer items-center gap-2.5 text-sm sm:col-span-2 lg:col-span-4">
+          <input type="checkbox" className="size-4.5 accent-primary" checked={values.forAds} onChange={(e) => set({ forAds: e.target.checked })} />
+          <span>
+            <span className="font-medium">This is ad spend</span>
+            <span className="text-muted-foreground"> (Facebook / Instagram / Google ads). The Marketing report sets it against customers who came from ads.</span>
+          </span>
+        </label>
+      ) : null}
     </div>
   );
 }
 
-const blank = (): Values => ({ amount: "", description: "", spentOn: toDateParam(new Date()), paymentMethod: "CASH" });
+const blank = (): Values => ({ amount: "", description: "", spentOn: toDateParam(new Date()), paymentMethod: "CASH", forAds: false });
 
 /** Quick add form at the top of the Expenses page. */
 export function ExpenseForm({ isOwner, currencySymbol }: { isOwner: boolean; currencySymbol: string }) {
@@ -143,6 +152,7 @@ export function ExpenseList({ expenses, currencySymbol, emptyText }: { expenses:
               <p className="flex flex-wrap items-center gap-2 text-sm font-medium">
                 <span className="truncate">{x.description}</span>
                 <PaymentChip method={x.paymentMethod} />
+                {x.forAds ? <span className="rounded-full bg-fuchsia-100 px-2 py-0.5 text-[11px] font-semibold text-fuchsia-800 uppercase dark:bg-fuchsia-500/15 dark:text-fuchsia-300">Ads</span> : null}
               </p>
               <p className="text-xs text-muted-foreground">
                 {x.canEdit ? formatDate(x.spentOn) : formatDateTime(x.createdAt)} · by {x.createdByName}
@@ -198,6 +208,7 @@ function EditExpense({ expense, currencySymbol, close }: { expense: ExpenseDTO; 
     description: expense.description,
     spentOn: toDateParam(new Date(expense.spentOn)),
     paymentMethod: expense.paymentMethod,
+    forAds: expense.forAds,
   });
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);

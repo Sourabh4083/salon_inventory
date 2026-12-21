@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { ArrowLeft, CalendarCheck, HandCoins, PhoneCall, Receipt, Send } from "lucide-react";
+import { ArrowLeft, CalendarCheck, HandCoins, MessagesSquare, PhoneCall, Receipt, Send } from "lucide-react";
 import { requirePermissionPage } from "@/lib/auth/guards";
 import { can } from "@/lib/permissions";
 import { phoneKey } from "@/lib/phone";
@@ -11,7 +11,8 @@ import { getMessageTemplates, getSettings } from "@/lib/services/settings";
 import { RESULT_TEXT } from "@/lib/enquiry-labels";
 import { formatDate, formatDateTime, formatMoney } from "@/lib/format";
 import { PageHeader } from "@/components/app/page-header";
-import { BirthdayNote, CustomerActions, CustomerMessages, NewBillButton } from "@/components/app/customers";
+import { chatIdForPhone } from "@/lib/services/inbox";
+import { BirthdayNote, CustomerActions, CustomerMessages, NewBillButton, SourceChip } from "@/components/app/customers";
 import { Button } from "@/components/ui/button";
 
 export const metadata: Metadata = { title: "Customer" };
@@ -75,7 +76,13 @@ export default async function CustomerPage({ params }: { params: Promise<{ key: 
   const key = phoneKey((await params).key);
   if (!key) notFound();
   await rollOverDueReplacements();
-  const [customer, tags, messages, settings] = await Promise.all([getCustomerProfile(key, user), listCustomerTags(), getMessageTemplates(), getSettings()]);
+  const [customer, tags, messages, settings, chatId] = await Promise.all([
+    getCustomerProfile(key, user),
+    listCustomerTags(),
+    getMessageTemplates(),
+    getSettings(),
+    can(user.role, "inbox.use") ? chatIdForPhone(key) : Promise.resolve(null),
+  ]);
   if (!customer) notFound();
   const sym = settings.currencySymbol;
   const ctx = { templates: messages.templates, shop: settings.businessName, currencySymbol: sym };
@@ -103,6 +110,7 @@ export default async function CustomerPage({ params }: { params: Promise<{ key: 
         description={
           <span className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
             {customer.name ? <span className="tabular-nums">{customer.phone}</span> : null}
+            {customer.source === "WHATSAPP_AD" ? <SourceChip source={customer.source} adHeadline={customer.adHeadline} /> : null}
             {customer.servicesElsewhere ? <span>Gets servicing done elsewhere</span> : null}
             <BirthdayNote birthday={customer.birthday} />
           </span>
@@ -110,6 +118,11 @@ export default async function CustomerPage({ params }: { params: Promise<{ key: 
         actions={
           <>
             {can(user.role, "bill.create") ? <NewBillButton customer={customer} /> : null}
+            {chatId ? (
+              <Button size="lg" variant="outline" className="h-11 text-emerald-700 dark:text-emerald-400" render={<Link href={`/inbox/${chatId}`} />}>
+                <MessagesSquare /> Open chat
+              </Button>
+            ) : null}
             <CustomerActions customer={customer} tagSuggestions={tags} canEdit={can(user.role, "customer.manage")} canDelete={can(user.role, "customer.delete")} />
           </>
         }

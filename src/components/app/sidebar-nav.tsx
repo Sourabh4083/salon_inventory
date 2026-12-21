@@ -9,6 +9,8 @@ import {
   BarChart3,
   CalendarCheck2,
   Contact,
+  Megaphone,
+  MessageCircle,
   Receipt,
   ReceiptText,
   LayoutDashboard,
@@ -25,6 +27,7 @@ import {
 import { cn } from "@/lib/utils";
 import { NAV_GROUPS, isNavActive, type NavItem, type Role } from "@/lib/nav";
 import { can } from "@/lib/permissions";
+import { UnreadBadge } from "@/components/app/unread-badge";
 
 const ICONS: Record<NavItem["icon"], React.ComponentType<{ className?: string }>> = {
   dashboard: LayoutDashboard,
@@ -45,6 +48,8 @@ const ICONS: Record<NavItem["icon"], React.ComponentType<{ className?: string }>
   calls: PhoneCall,
   attendance: CalendarCheck2,
   customers: UsersRound,
+  inbox: MessageCircle,
+  campaigns: Megaphone,
 };
 
 export function SidebarNav({ role, onNavigate, className }: { role: Role; onNavigate?: () => void; className?: string }) {
@@ -80,6 +85,7 @@ export function SidebarNav({ role, onNavigate, className }: { role: Role; onNavi
                     >
                       <Icon className="size-4.5 shrink-0" />
                       {item.label}
+                      {item.unreadBadge ? <UnreadBadge /> : null}
                     </Link>
                   </li>
                 );

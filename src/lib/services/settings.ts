@@ -3,6 +3,8 @@ import { prisma } from "@/lib/db";
 import { DEFAULT_LOW_STOCK_THRESHOLD } from "@/lib/stock-status";
 import { DEFAULT_MESSAGES, MESSAGE_KINDS, type MessageKind, type MessageTemplates } from "@/lib/customer-messages";
 import { DEFAULT_BILL_MESSAGE } from "@/lib/bill-message";
+import { addDaysInZone, toDateParamInZone } from "@/lib/timezone";
+import type { ShopHours } from "@/lib/shop-hours";
 
 export type BusinessSettingsData = {
   businessName: string;
@@ -124,4 +126,62 @@ export async function setOwnerNames(names: string[], actorId: string) {
       actorId,
     },
   });
+}
+
+/* ---------- WhatsApp inbox quick replies ---------- */
+
+export const QUICK_REPLY_MAX = 30;
+
+export async function getQuickReplies(): Promise<string[]> {
+  await getSettings();
+  const row = await prisma.businessSettings.findUnique({ where: { id: "default" }, select: { quickReplies: true } });
+  return row?.quickReplies ?? [];
+}
+
+export async function setQuickReplies(replies: string[], actorId: string) {
+  await getSettings();
+  const clean = [...new Set(replies.map((r) => r.trim()).filter(Boolean))].slice(0, QUICK_REPLY_MAX);
+  await prisma.businessSettings.update({ where: { id: "default" }, data: { quickReplies: clean } });
+  await prisma.auditLog.create({
+    data: { action: "SETTINGS_UPDATED", entityType: "BusinessSettings", entityId: "default", summary: `WhatsApp quick replies updated (${clean.length})`, actorId },
+  });
+}
+
+/* ---------- WhatsApp leads: shop hours, reply target, owner summary ---------- */
+
+export type LeadSettings = { opens: string; closes: string; replyTargetMinutes: number; summaryPhones: string[] };
+
+export async function getLeadSettings(): Promise<LeadSettings> {
+  await getSettings();
+  const row = await prisma.businessSettings.findUniqueOrThrow({
+    where: { id: "default" },
+    select: { shopOpensAt: true, shopClosesAt: true, replyTargetMinutes: true, summaryPhones: true },
+  });
+  return { opens: row.shopOpensAt, closes: row.shopClosesAt, replyTargetMinutes: row.replyTargetMinutes, summaryPhones: row.summaryPhones ?? [] };
+}
+
+export async function setLeadSettings(data: LeadSettings, actorId: string) {
+  await getSettings();
+  await prisma.businessSettings.update({
+    where: { id: "default" },
+    data: { shopOpensAt: data.opens, shopClosesAt: data.closes, replyTargetMinutes: data.replyTargetMinutes, summaryPhones: data.summaryPhones },
+  });
+  await prisma.auditLog.create({
+    data: {
+      action: "SETTINGS_UPDATED",
+      entityType: "BusinessSettings",
+      entityId: "default",
+      summary: `WhatsApp leads: shop ${data.opens}–${data.closes}, reply within ${data.replyTargetMinutes} min, summary to ${data.summaryPhones.length} number(s)`,
+      actorId,
+    },
+  });
+}
+
+/** Shop hours plus whole-shop closed days around `from` (a year back for reply times, two months ahead for due times). */
+export async function loadShopHours(from = new Date()): Promise<ShopHours & { replyTargetMinutes: number }> {
+  const [s, closed] = await Promise.all([
+    getLeadSettings(),
+    prisma.shopClosedDay.findMany({ where: { date: { gte: addDaysInZone(from, -400), lte: addDaysInZone(from, 70) } }, select: { date: true } }),
+  ]);
+  return { opens: s.opens, closes: s.closes, replyTargetMinutes: s.replyTargetMinutes, closedDays: new Set(closed.map((d) => toDateParamInZone(d.date))) };
 }
