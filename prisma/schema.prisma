@@ -819,6 +819,36 @@ model ChatMessage {
   @@index([chatId, at])
 }
 
+/// The shop's own WhatsApp number, connected from Settings (Meta Embedded Signup + Coexistence).
+/// One row ("default"). Without it the app uses the WHATSAPP_* values from the environment.
+model WhatsappConnection {
+  id                String    @id @default("default")
+  phoneNumberId     String
+  businessAccountId String
+  displayPhone      String
+  verifiedName      String?
+  /// Meta access token, encrypted (lib/secret-box).
+  tokenSealed       String
+  /// Null = Meta gave no end date.
+  tokenExpiresAt    DateTime? @db.Timestamptz(3)
+  connectedAt       DateTime  @db.Timestamptz(3)
+  /// Setup steps after connecting; null = still to do (Settings shows "Finish setup").
+  subscribedAt      DateTime? @db.Timestamptz(3)
+  contactsAskedAt   DateTime? @db.Timestamptz(3)
+  historyAskedAt    DateTime? @db.Timestamptz(3)
+  /// 0-100, as Meta reports it while old chats arrive.
+  historyProgress   Int       @default(0)
+  historyDeclined   Boolean   @default(false)
+  disconnectedAt    DateTime? @db.Timestamptz(3)
+  disconnectReason  String?
+}
+
+/// Names saved in the shop phone's contact list, used to name WhatsApp chats.
+model WhatsappContact {
+  phoneKey String @id
+  name     String
+}
+
 // ---------- Attendance ----------
 
 /// One employee's attendance on one day. A day with no row is "not marked".

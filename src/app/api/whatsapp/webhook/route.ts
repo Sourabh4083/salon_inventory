@@ -1,5 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { parseWebhookEvents, verifySignature, whatsappConfig } from "@/lib/whatsapp-webhook";
+import { parseAccountEvents, parseWebhookEvents, verifySignature, whatsappConfig } from "@/lib/whatsapp-webhook";
+import { loadPhoneNumberId } from "@/lib/whatsapp-config";
+import { saveAccountEvents } from "@/lib/services/whatsapp-connection";
 import { saveWebhookEvents } from "@/lib/services/whatsapp";
 
 /**
@@ -10,7 +12,10 @@ import { saveWebhookEvents } from "@/lib/services/whatsapp";
 
 export const dynamic = "force-dynamic";
 
-const MAX_BODY_BYTES = 1_000_000;
+/** The import of old chats comes in big pieces. */
+export const maxDuration = 300;
+
+const MAX_BODY_BYTES = 5_000_000;
 
 /** Meta's one-time check when the webhook URL is saved in the Meta dashboard. */
 export async function GET(request: NextRequest) {
@@ -41,7 +46,11 @@ export async function POST(request: NextRequest) {
   }
 
   try {
-    const result = await saveWebhookEvents(parseWebhookEvents(body, config.phoneNumberId));
+    const phoneNumberId = await loadPhoneNumberId();
+    const account = parseAccountEvents(body, phoneNumberId);
+    // Contacts first (they name the chats); progress and disconnects are part of the same call.
+    await saveAccountEvents(account);
+    const result = await saveWebhookEvents(parseWebhookEvents(body, phoneNumberId), account.historyMedia);
     return NextResponse.json({ ok: true, ...result });
   } catch (err) {
     // A 500 makes Meta deliver it again later; duplicates are skipped by the message id.

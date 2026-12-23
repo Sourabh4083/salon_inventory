@@ -43,6 +43,8 @@ const MEDIA_LABEL: Record<string, string> = {
   location: "[Location]",
   contacts: "[Contact card]",
   reaction: "[Reaction]",
+  // Old chats: the photo itself follows separately (recent ones only).
+  media_placeholder: "[Photo or file]",
 };
 
 const MEDIA_TYPES = new Set(["image", "video", "audio", "document", "sticker"]);
@@ -188,7 +190,7 @@ export function parseWebhookEvents(body: unknown, onlyPhoneNumberId?: string | n
         for (const chunk of arr(value.history)) {
           for (const thread of arr(obj(chunk)?.threads)) {
             const t = obj(thread);
-            const customer = str(t?.id)?.replace(/\D/g, "") ?? "";
+            const customer = (str(t?.id) ?? str(obj(t?.context)?.wa_id))?.replace(/\D/g, "") ?? "";
             for (const message of arr(t?.messages)) {
               const m = obj(message);
               if (!m) continue;
@@ -209,6 +211,72 @@ export function parseWebhookEvents(body: unknown, onlyPhoneNumberId?: string | n
   return events;
 }
 
+/** News about the connection itself: the phone's contacts, how far old chats got, disconnects. */
+export type AccountEvents = {
+  /** From the shop phone's contact list; name null = removed there. */
+  contacts: { phone: string; name: string | null }[];
+  /** 0-100, or null when this delivery says nothing about it. */
+  historyProgress: number | null;
+  /** The owner chose not to share old chats. */
+  historyDeclined: boolean;
+  /** Photos and files of old chats, sent after the messages they belong to (same message id). */
+  historyMedia: { id: string; type: string; text: string | null; media: { id: string; mime: string | null } }[];
+  account: { businessAccountId: string; connected: boolean; reason: string | null; at: Date }[];
+};
+
+const HISTORY_DECLINED = 2593109;
+
+export function parseAccountEvents(body: unknown, onlyPhoneNumberId?: string | null): AccountEvents {
+  const events: AccountEvents = { contacts: [], historyProgress: null, historyDeclined: false, historyMedia: [], account: [] };
+  const root = obj(body);
+  if (!root) return events;
+  // Meta's example of "old chats not shared" comes without the usual entry/changes wrapper.
+  const entries = root.object === "whatsapp_business_account" ? arr(root.entry) : root.history ? [{ changes: [{ field: "history", value: root }] }] : [];
+  for (const item of entries) {
+    const entry = obj(item);
+    for (const change of arr(entry?.changes)) {
+      const c = obj(change);
+      const value = obj(c?.value);
+      if (!value) continue;
+      const field = str(c?.field);
+      if (field === "account_update") {
+        const event = str(value.event);
+        const at = when(entry?.time);
+        // For a removed partner the entry is our own business; the shop's account is inside.
+        if (event === "PARTNER_REMOVED") {
+          const id = str(obj(value.waba_info)?.waba_id);
+          if (id) events.account.push({ businessAccountId: id, connected: false, reason: str(obj(value.disconnection_info)?.reason), at });
+        } else if (event === "ACCOUNT_OFFBOARDED" || event === "ACCOUNT_RECONNECTED") {
+          const id = str(entry?.id);
+          if (id) events.account.push({ businessAccountId: id, connected: event === "ACCOUNT_RECONNECTED", reason: null, at });
+        }
+        continue;
+      }
+      if (onlyPhoneNumberId && str(obj(value.metadata)?.phone_number_id) !== onlyPhoneNumberId) continue;
+      if (field === "smb_app_state_sync") {
+        for (const s of arr(value.state_sync)) {
+          const contact = obj(obj(s)?.contact);
+          const phone = str(contact?.phone_number);
+          if (phone) events.contacts.push({ phone, name: obj(s)?.action === "remove" ? null : (str(contact?.full_name) ?? str(contact?.first_name)) });
+        }
+      } else if (field === "history") {
+        for (const chunk of arr(value.history)) {
+          const progress = Number(obj(obj(chunk)?.metadata)?.progress);
+          if (Number.isFinite(progress)) events.historyProgress = Math.max(events.historyProgress ?? 0, Math.min(100, Math.round(progress)));
+          if (arr(obj(chunk)?.errors).some((e) => obj(e)?.code === HISTORY_DECLINED)) events.historyDeclined = true;
+        }
+        for (const message of arr(value.messages)) {
+          const m = obj(message);
+          const id = str(m?.id);
+          const media = m ? messageMedia(m) : null;
+          if (m && id && media) events.historyMedia.push({ id, type: str(m.type)!, text: messageText(m), media });
+        }
+      }
+    }
+  }
+  return events;
+}
+
 /**
  * Meta signs every POST with the app secret (header "X-Hub-Signature-256: sha256=<hex>").
  * Anything not signed with our secret is rejected, so nobody else can add fake customers.
@@ -225,12 +293,12 @@ export function signBody(rawBody: string, appSecret: string): string {
   return `sha256=${createHmac("sha256", appSecret).update(rawBody, "utf8").digest("hex")}`;
 }
 
-export type WhatsappConfig = { verifyToken: string; appSecret: string; phoneNumberId: string | null };
+export type WhatsappConfig = { verifyToken: string; appSecret: string };
 
 /** Null (feature off, route answers 404) until both secrets are set on the server. */
 export function whatsappConfig(env: Record<string, string | undefined> = process.env): WhatsappConfig | null {
   const verifyToken = env.WHATSAPP_VERIFY_TOKEN?.trim();
   const appSecret = env.WHATSAPP_APP_SECRET?.trim();
   if (!verifyToken || !appSecret) return null;
-  return { verifyToken, appSecret, phoneNumberId: env.WHATSAPP_PHONE_NUMBER_ID?.trim() || null };
+  return { verifyToken, appSecret };
 }

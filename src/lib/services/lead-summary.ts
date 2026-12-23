@@ -1,7 +1,8 @@
 import { prisma } from "@/lib/db";
 import { getLeadSettings, getSettings } from "@/lib/services/settings";
 import { waNumber } from "@/lib/services/inbox";
-import { listTemplates, sendTemplate, sendConfig } from "@/lib/whatsapp-api";
+import { listTemplates, sendTemplate } from "@/lib/whatsapp-api";
+import { loadSendConfig } from "@/lib/whatsapp-config";
 import { addDaysInZone, startOfDayInZone, zonedDate, zonedParts } from "@/lib/timezone";
 import { recordAudit } from "@/lib/services/audit";
 
@@ -66,7 +67,7 @@ export async function sendLeadSummary(slot: SummarySlot, now = new Date()): Prom
     return { sent: 0, skipped: reason, summary };
   };
   if (!lead.summaryPhones.length) return skip("no summary numbers in Settings");
-  if (!sendConfig()) return skip("WhatsApp sending is not set up");
+  if (!(await loadSendConfig())) return skip("WhatsApp sending is not set up");
   const template = (await listTemplates()).find((t) => t.name === SUMMARY_TEMPLATE);
   if (!template) return skip(`the ${SUMMARY_TEMPLATE} template is not approved yet`);
   if (template.params.length !== 3) return skip(`the ${SUMMARY_TEMPLATE} template must have exactly 3 blanks`);

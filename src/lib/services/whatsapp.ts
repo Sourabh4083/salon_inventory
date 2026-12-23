@@ -5,7 +5,7 @@ import { recordCustomer } from "@/lib/services/customers";
 import { phoneKey } from "@/lib/phone";
 import { replyDue, type ShopHours } from "@/lib/shop-hours";
 import { loadShopHours } from "@/lib/services/settings";
-import type { IncomingMessage, OtherMessage, StatusUpdate, WebhookEvents } from "@/lib/whatsapp-webhook";
+import type { AccountEvents, IncomingMessage, OtherMessage, StatusUpdate, WebhookEvents } from "@/lib/whatsapp-webhook";
 
 /**
  * Saves what Meta's webhook delivers:
@@ -37,6 +37,7 @@ const MEDIA_WORD: Record<string, string> = {
   contacts: "Contact card",
   reaction: "Reaction",
   template: "Template",
+  media_placeholder: "Photo or file",
 };
 
 /** The one line shown under the customer's name in the chat list. */
@@ -186,59 +187,77 @@ export async function applyStatuses(statuses: StatusUpdate[]): Promise<number> {
 
 const HISTORY_STATUS: Record<string, ChatMessageStatus> = { READ: "READ", PLAYED: "READ", DELIVERED: "DELIVERED", SENT: "SENT", PENDING: "SENT", ERROR: "FAILED", FAILED: "FAILED" };
 
-async function saveOther(m: OtherMessage, kind: "echo" | "history"): Promise<boolean> {
+/** A reply typed on the shop's phone. */
+async function saveEcho(m: OtherMessage): Promise<boolean> {
   const key = phoneKey(m.customer);
   if (!key) return false;
   return prisma.$transaction(async (tx) => {
     if (await tx.chatMessage.count({ where: { waMessageId: m.id } })) return false;
-    const customerId = (await recordCustomer(tx, {
-      phone: displayPhone(m.customer),
-      name: null,
-      // Someone the shop wrote to first, or an old chat: they did reach us on WhatsApp.
-      source: kind === "echo" ? "OTHER" : "WHATSAPP_ORGANIC",
-      at: m.at,
-      nameMode: "fill",
-    }))!;
-    const incoming = m.direction === "IN";
-    const chatId = await touchChat(tx, customerId, {
-      at: m.at,
-      preview: previewOf(m.type, m.text),
-      // Imported messages are old: never unread, and a chat that only has history starts as Done.
-      incoming: incoming && kind === "echo",
-      answered: !incoming && kind === "echo",
-      createAs: kind === "history" ? "DONE" : "OPEN",
-    });
-    if (incoming && kind === "history") {
-      await tx.chat.updateMany({ where: { id: chatId, OR: [{ lastIncomingAt: null }, { lastIncomingAt: { lt: m.at } }] }, data: { lastIncomingAt: m.at } });
-    }
-    const { count } = await tx.chatMessage.createMany({
-      data: [
-        {
-          chatId,
-          direction: m.direction,
-          origin: incoming ? "CUSTOMER" : "PHONE",
-          waMessageId: m.id,
-          type: m.type,
-          text: m.text,
-          mediaId: m.media?.id,
-          mediaMime: m.media?.mime,
-          status: incoming ? "RECEIVED" : (HISTORY_STATUS[m.status ?? ""] ?? "SENT"),
-          fromHistory: kind === "history",
-          at: m.at,
-        },
-      ],
-      skipDuplicates: true,
-    });
+    const contact = await tx.whatsappContact.findUnique({ where: { phoneKey: key } });
+    // Someone the shop wrote to first.
+    const customerId = (await recordCustomer(tx, { phone: displayPhone(m.customer), name: contact?.name, source: "OTHER", at: m.at, nameMode: "fill" }))!;
+    const chatId = await touchChat(tx, customerId, { at: m.at, preview: previewOf(m.type, m.text), answered: true, createAs: "OPEN" });
+    const { count } = await tx.chatMessage.createMany({ data: [otherRow(m, chatId, false)], skipDuplicates: true });
     return count > 0;
   });
 }
 
+function otherRow(m: OtherMessage, chatId: string, fromHistory: boolean): Prisma.ChatMessageCreateManyInput {
+  const incoming = m.direction === "IN";
+  return {
+    chatId,
+    direction: m.direction,
+    origin: incoming ? "CUSTOMER" : "PHONE",
+    waMessageId: m.id,
+    type: m.type,
+    text: m.text,
+    mediaId: m.media?.id,
+    mediaMime: m.media?.mime,
+    status: incoming ? "RECEIVED" : (HISTORY_STATUS[m.status ?? ""] ?? "SENT"),
+    fromHistory,
+    at: m.at,
+  };
+}
+
+/**
+ * Old chats from the one-time import: thousands of messages in one delivery, so each customer's
+ * are saved together. Never unread, and a chat that only has history starts as Done.
+ */
+async function saveHistory(messages: OtherMessage[]): Promise<number> {
+  const byCustomer = new Map<string, OtherMessage[]>();
+  for (const m of messages) {
+    const key = phoneKey(m.customer);
+    if (key) byCustomer.set(key, [...(byCustomer.get(key) ?? []), m]);
+  }
+  if (!byCustomer.size) return 0;
+  const names = new Map((await prisma.whatsappContact.findMany({ where: { phoneKey: { in: [...byCustomer.keys()] } } })).map((c) => [c.phoneKey, c.name]));
+  let saved = 0;
+  for (const [key, list] of byCustomer) {
+    list.sort((a, b) => a.at.getTime() - b.at.getTime());
+    const last = list[list.length - 1];
+    const lastIn = list.findLast((m) => m.direction === "IN");
+    saved += await prisma.$transaction(async (tx) => {
+      const customerId = (await recordCustomer(tx, { phone: displayPhone(last.customer), name: names.get(key), source: "WHATSAPP_ORGANIC", at: list[0].at, nameMode: "fill" }))!;
+      const chatId = await touchChat(tx, customerId, { at: last.at, preview: previewOf(last.type, last.text), createAs: "DONE" });
+      if (lastIn) {
+        await tx.chat.updateMany({ where: { id: chatId, OR: [{ lastIncomingAt: null }, { lastIncomingAt: { lt: lastIn.at } }] }, data: { lastIncomingAt: lastIn.at } });
+      }
+      return (await tx.chatMessage.createMany({ data: list.map((m) => otherRow(m, chatId, true)), skipDuplicates: true })).count;
+    });
+  }
+  return saved;
+}
+
 export type EventsResult = SaveResult & { statuses: number; echoes: number; history: number };
 
-export async function saveWebhookEvents(events: WebhookEvents): Promise<EventsResult> {
+export async function saveWebhookEvents(events: WebhookEvents, historyMedia: AccountEvents["historyMedia"] = []): Promise<EventsResult> {
   const result: EventsResult = { ...(await saveIncomingMessages(events.messages)), statuses: 0, echoes: 0, history: 0 };
-  for (const e of events.echoes) if (await saveOther(e, "echo")) result.echoes++;
-  for (const h of events.history) if (await saveOther(h, "history")) result.history++;
+  for (const e of events.echoes) if (await saveEcho(e)) result.echoes++;
+  result.history = await saveHistory(events.history);
+  // The photo or file behind a "[Photo or file]" line of an old chat.
+  for (const h of historyMedia) {
+    await prisma.chatMessage.updateMany({ where: { waMessageId: h.id, type: "media_placeholder" }, data: { type: h.type, text: h.text, mediaId: h.media.id, mediaMime: h.media.mime } });
+  }
   // Last, so a receipt for a phone reply in the same delivery finds its message.
   result.statuses = await applyStatuses(events.statuses);
   return result;

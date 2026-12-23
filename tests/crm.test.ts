@@ -120,7 +120,7 @@ describe("WhatsApp webhook parsing", () => {
   it("is off until both secrets are set", () => {
     expect(whatsappConfig({})).toBeNull();
     expect(whatsappConfig({ WHATSAPP_VERIFY_TOKEN: "t" })).toBeNull();
-    expect(whatsappConfig({ WHATSAPP_VERIFY_TOKEN: "t", WHATSAPP_APP_SECRET: "s" })).toEqual({ verifyToken: "t", appSecret: "s", phoneNumberId: null });
+    expect(whatsappConfig({ WHATSAPP_VERIFY_TOKEN: "t", WHATSAPP_APP_SECRET: "s" })).toEqual({ verifyToken: "t", appSecret: "s" });
   });
 });
 

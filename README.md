@@ -478,22 +478,27 @@ backups and test a restore.
 
 ## WhatsApp setup (Meta, free)
 
-Incoming WhatsApp messages are free to receive. The app never sends messages through Meta (that would
-be paid per message); staff reply from the WhatsApp app and the buttons open `wa.me` with text typed.
+Incoming WhatsApp messages are free to receive. Replies sent from the app's inbox go through Meta and may
+be charged by Meta; replies typed on the phone and the `wa.me` buttons stay free.
 
-1. Create a Meta Business account, then at developers.facebook.com create an app (type **Business**)
-   and add the **WhatsApp** product.
-2. Connect the shop's number. Choose the option to keep using the **WhatsApp Business app** on the
-   phone together with the API (Meta calls it coexistence), and check that the number is eligible.
-   Until then Meta's free test number can be used.
-3. In **WhatsApp → Configuration → Webhook**: Callback URL `https://<your app>/api/whatsapp/webhook`,
-   Verify token = the value of `WHATSAPP_VERIFY_TOKEN`; then subscribe to the **messages** field.
-4. Copy **App settings → Basic → App secret** into `WHATSAPP_APP_SECRET`, and the number's
-   **Phone number ID** into `WHATSAPP_PHONE_NUMBER_ID`. Set all three on the host (e.g. Vercel) and
-   redeploy. Without them the webhook answers 404 and the feature is simply off.
+1. The Meta app must belong to an approved **Tech Provider**, with Advanced access to
+   `whatsapp_business_messaging` and `whatsapp_business_management`.
+2. In **Facebook Login for Business → Settings**, turn on Login with the JavaScript SDK, and add the app's
+   https address to Allowed Domains and Valid OAuth Redirect URIs. In **Configurations**, create one with the
+   **WhatsApp Embedded Signup** login variation.
+3. Set on the host (e.g. Vercel) and redeploy: `WHATSAPP_VERIFY_TOKEN` (any secret word),
+   `WHATSAPP_APP_SECRET` (App settings → Basic), `META_APP_ID`, `META_LOGIN_CONFIG_ID` (from step 2).
+   All must come from the same Meta app. `SESSION_SECRET` also encrypts the saved WhatsApp token: changing
+   it means connecting again.
+4. In **WhatsApp → Configuration → Webhook**: Callback URL `https://<your app>/api/whatsapp/webhook`, the
+   same verify token, and subscribe to **messages**, **smb_message_echoes**, **history**,
+   **smb_app_state_sync** and **account_update**. Do this before connecting: old chats are sent only once.
+   Then, as the owner, press **Settings → Connect WhatsApp** and choose the existing WhatsApp Business app
+   (coexistence). Until a number is connected, `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_ACCESS_TOKEN` and
+   `WHATSAPP_BUSINESS_ACCOUNT_ID` can point at Meta's test number.
 5. Run ads with **Click to WhatsApp** (destination: WhatsApp). Messages from those ads carry the ad's
    id and headline, which the app uses to count customers per ad.
-6. Test: send "hi" to the number from another phone; it appears under Customers and on Calls.
+6. Test: send "hi" to the number from another phone; it appears in the WhatsApp inbox.
 
 Record ad spend as an expense with **This is ad spend** ticked, so the Marketing report can work out
 the cost per ad customer.

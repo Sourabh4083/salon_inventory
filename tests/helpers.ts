@@ -7,6 +7,8 @@ import type { Role } from "@/generated/prisma/enums";
 export async function resetDatabase() {
   await prisma.auditLog.deleteMany();
   await prisma.metaAd.deleteMany();
+  await prisma.whatsappConnection.deleteMany();
+  await prisma.whatsappContact.deleteMany();
   await prisma.chatMessage.deleteMany();
   await prisma.chat.deleteMany();
   await prisma.customerContact.deleteMany();
