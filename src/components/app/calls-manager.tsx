@@ -2,7 +2,7 @@
 
 import { useId, useState, useTransition } from "react";
 import { toast } from "sonner";
-import { BellRing, CalendarCheck, CheckCheck, Repeat, ChevronDown, ChevronUp, LoaderCircle, MessageCircle, Pencil, Phone, PhoneCall, PhoneMissed, PhoneOff, Plus, Store } from "lucide-react";
+import { BellRing, CalendarCheck, CheckCheck, Repeat, ChevronDown, ChevronUp, LoaderCircle, MessageCircle, MessagesSquare, Pencil, Phone, PhoneCall, PhoneMissed, PhoneOff, Plus, Store } from "lucide-react";
 import { addNumbersAction, logCallAction, markVisitedAction, updateEnquiryAction } from "@/app/actions/enquiries";
 import type { EnquiryDTO } from "@/lib/services/enquiries";
 import type { CallResult, EnquiryKind, EnquiryStatus } from "@/generated/prisma/enums";
@@ -10,8 +10,9 @@ import Link from "next/link";
 import { formatDate, formatDateTime } from "@/lib/format";
 import { toDateParam } from "@/lib/dates";
 import { addDaysInZone, startOfDayInZone } from "@/lib/timezone";
-import { telLink, whatsappLink } from "@/lib/phone";
+import { phoneKey, telLink, whatsappLink } from "@/lib/phone";
 import { RESULT_TEXT } from "@/lib/enquiry-labels";
+import { SourceChip } from "@/components/app/customers";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -285,6 +286,9 @@ function EnquiryRow({ enquiry: e, onLog, onEdit, onVisited }: { enquiry: Enquiry
   const [open, setOpen] = useState(false);
   const isOpen = e.status !== "VISITED" && e.status !== "NOT_INTERESTED";
   const line = statusLine(e);
+  // A number that first wrote to us on WhatsApp: its chat is in the app, open that instead of wa.me.
+  const fromWhatsapp = e.source === "WHATSAPP_AD" || e.source === "WHATSAPP_ORGANIC";
+  const key = phoneKey(e.phone);
 
   return (
     <li className="px-4 py-3">
@@ -295,6 +299,8 @@ function EnquiryRow({ enquiry: e, onLog, onEdit, onVisited }: { enquiry: Enquiry
               {e.name ?? e.phone}
             </a>
             <KindChip kind={e.kind} />
+            {/* Came in on WhatsApp, e.g. "WhatsApp ad: Lace wig sale". */}
+            {e.kind === "LEAD" && fromWhatsapp ? <SourceChip source={e.source!} adHeadline={e.adHeadline} /> : null}
             {/* A servicing entry nobody has called yet is just "due"; its kind chip says enough. */}
             {e.kind !== "LEAD" && e.status === "CALL_BACK" && !e.calls.length ? null : <StatusChip status={e.status} />}
           </p>
@@ -338,9 +344,15 @@ function EnquiryRow({ enquiry: e, onLog, onEdit, onVisited }: { enquiry: Enquiry
               </Button>
             </>
           ) : null}
-          <Button size="icon-lg" variant="ghost" className="size-11 text-emerald-700 dark:text-emerald-400" render={<a href={whatsappLink(e.phone)} target="_blank" rel="noreferrer" />} aria-label="Open in WhatsApp">
-            <MessageCircle />
-          </Button>
+          {fromWhatsapp && key ? (
+            <Button size="lg" variant="outline" className="h-11 text-emerald-700 dark:text-emerald-400" render={<Link href={`/inbox?phone=${key}`} />}>
+              <MessagesSquare /> Open chat
+            </Button>
+          ) : (
+            <Button size="icon-lg" variant="ghost" className="size-11 text-emerald-700 dark:text-emerald-400" render={<a href={whatsappLink(e.phone)} target="_blank" rel="noreferrer" />} aria-label="Open in WhatsApp">
+              <MessageCircle />
+            </Button>
+          )}
           <Button size="icon-lg" variant="ghost" className="size-11 text-muted-foreground" onClick={onEdit} aria-label="Edit details">
             <Pencil />
           </Button>
@@ -356,7 +368,10 @@ function EnquiryRow({ enquiry: e, onLog, onEdit, onVisited }: { enquiry: Enquiry
             <ol className="mt-2 space-y-1.5 border-l-2 pl-3 text-xs">
               {e.calls.map((c) => (
                 <li key={c.id}>
-                  <span className="font-medium">{RESULT_TEXT[c.result]}</span>
+                  <span className="font-medium">
+                    {c.viaChat ? "From WhatsApp chat: " : ""}
+                    {RESULT_TEXT[c.result]}
+                  </span>
                   {c.followUpOn && c.result !== "NOT_INTERESTED" ? <span> · {formatDate(c.followUpOn)}</span> : null}
                   <span className="text-muted-foreground">
                     {" "}

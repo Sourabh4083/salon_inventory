@@ -4,10 +4,11 @@ import { useId, useState, useTransition } from "react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { toast } from "sonner";
-import { BellRing, Cake, CheckCircle2, LoaderCircle, MessageCircle, Pencil, Receipt, Repeat, Send, Trash2, UserRound } from "lucide-react";
+import { BellRing, Cake, CheckCircle2, LoaderCircle, Megaphone, MessageCircle, Pencil, Receipt, Repeat, Send, Trash2, UserRound } from "lucide-react";
 import { customerMessageSentAction, deleteCustomerAction, reminderSentAction, updateCustomerAction } from "@/app/actions/customers";
 import type { CustomerProfileDTO, CustomerReminderDTO, CustomerRowDTO } from "@/lib/services/customers";
-import { LOST_AFTER_DAYS } from "@/lib/customer-labels";
+import { LOST_AFTER_DAYS, SOURCE_CHIP, SOURCE_LABEL } from "@/lib/customer-labels";
+import type { LeadSource } from "@/generated/prisma/enums";
 import { MESSAGE_LABEL, fillMessage, whatsappMessageLink, type MessageTemplates } from "@/lib/customer-messages";
 import { formatDate, formatMoney } from "@/lib/format";
 import { toDateParam } from "@/lib/dates";
@@ -35,6 +36,19 @@ import { NativeSelect } from "@/components/app/native-select";
 export type MessageContext = { templates: MessageTemplates; shop: string; currencySymbol: string };
 
 /* ---------- Small pieces ---------- */
+
+/** Where a customer first came from, e.g. "WhatsApp ad: Lace wig sale". */
+export function SourceChip({ source, adHeadline, className }: { source: LeadSource; adHeadline?: string | null; className?: string }) {
+  return (
+    <span className={cn("inline-flex max-w-full items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold tracking-wide uppercase", SOURCE_CHIP[source], className)}>
+      {source === "WHATSAPP_AD" ? <Megaphone className="size-3 shrink-0" /> : null}
+      <span className="truncate">
+        {SOURCE_LABEL[source]}
+        {source === "WHATSAPP_AD" && adHeadline ? `: ${adHeadline}` : ""}
+      </span>
+    </span>
+  );
+}
 
 function TagChips({ tags }: { tags: string[] }) {
   if (!tags.length) return null;
@@ -157,6 +171,7 @@ export function CustomerList({ customers, ctx, emptyText }: { customers: Custome
               <Link href={`/customers/${c.phoneKey}`} className="text-base font-semibold hover:underline">
                 {c.name ?? c.phone}
               </Link>
+              {c.source === "WHATSAPP_AD" ? <SourceChip source={c.source} adHeadline={c.adHeadline} /> : null}
               <TagChips tags={c.tags} />
             </p>
             {c.name ? <p className="text-sm text-muted-foreground tabular-nums">{c.phone}</p> : null}

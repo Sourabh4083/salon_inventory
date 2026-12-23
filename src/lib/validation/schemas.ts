@@ -3,6 +3,9 @@ import { zonedDate } from "@/lib/timezone";
 
 const UNIT_VALUES = ["PIECE", "PACK", "BOX", "BOTTLE", "ROLL", "SET", "PAIR", "METER"] as const;
 
+/** Same values as the LeadSource enum (how a customer first found the shop). */
+export const LEAD_SOURCE_VALUES = ["WHATSAPP_AD", "WHATSAPP_ORGANIC", "WALK_IN", "PHONE_CALL", "JUSTDIAL", "INSTAGRAM", "FACEBOOK", "GOOGLE", "REFERRAL", "OTHER"] as const;
+
 const trimmed = (max: number) => z.string().trim().max(max);
 
 /** Optional text: empty string -> undefined/null */
@@ -496,6 +499,8 @@ export const expenseSchema = z.object({
   /** Owner only; the manager's entries are always dated today. */
   spentOn: optionalDateInput,
   paymentMethod: z.enum(PAYMENT_METHODS).default("CASH"),
+  /** Spent on Facebook/Instagram/Google ads (the Marketing report sets it against ad customers). */
+  forAds: z.boolean().default(false),
 });
 export type ExpenseInput = z.input<typeof expenseSchema>;
 export type ExpenseData = z.output<typeof expenseSchema>;
@@ -606,14 +611,18 @@ export function splitPhoneNumbers(text: string): { numbers: string[]; invalid: s
 }
 
 export const addNumbersSchema = z
-  .object({ numbers: z.string().max(5000, "That is too much text at once.") })
+  .object({
+    numbers: z.string().max(5000, "That is too much text at once."),
+    /** Where these numbers came from; recorded for numbers the shop has never seen. */
+    source: z.enum(LEAD_SOURCE_VALUES).default("OTHER"),
+  })
   .transform((v, ctx) => {
     const out = splitPhoneNumbers(v.numbers);
     if (!out.numbers.length && !out.invalid.length) {
       ctx.addIssue({ code: "custom", path: ["numbers"], message: "Enter at least one mobile number." });
       return z.NEVER;
     }
-    return out;
+    return { ...out, source: v.source };
   });
 export type AddNumbersInput = z.input<typeof addNumbersSchema>;
 export type AddNumbersData = z.output<typeof addNumbersSchema>;

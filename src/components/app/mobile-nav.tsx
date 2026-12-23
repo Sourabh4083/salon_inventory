@@ -2,13 +2,15 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import { Menu, Scissors } from "lucide-react";
+import { Menu, MessageCircle, Scissors } from "lucide-react";
 import type { SessionUser } from "@/lib/auth/session";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
 import { SidebarNav } from "@/components/app/sidebar-nav";
 import { LogoutButton } from "@/components/app/logout-button";
 import { ThemeToggle } from "@/components/app/theme-toggle";
+import { UnreadBadge } from "@/components/app/unread-badge";
+import { can } from "@/lib/permissions";
 
 export function MobileNav({ user, businessName }: { user: SessionUser; businessName: string }) {
   const [open, setOpen] = useState(false);
@@ -56,6 +58,12 @@ export function MobileNav({ user, businessName }: { user: SessionUser; businessN
         </span>
         <span className="line-clamp-2 font-heading text-[15px] leading-tight">{businessName}</span>
       </Link>
+      {can(user.role, "inbox.use") ? (
+        <Link href="/inbox" aria-label="WhatsApp chats" className="relative ml-auto flex size-11 shrink-0 items-center justify-center rounded-lg hover:bg-accent">
+          <MessageCircle className="size-5" />
+          <UnreadBadge className="absolute top-1 right-0.5 ml-0" />
+        </Link>
+      ) : null}
     </header>
   );
 }

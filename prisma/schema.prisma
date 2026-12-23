@@ -157,6 +157,7 @@ model User {
   attendanceMarked  Attendance[]       @relation("AttendanceMarkedBy")
   shopClosedDays    ShopClosedDay[]    @relation("ShopClosedDayMarkedBy")
   openBills         OpenBill[]         @relation("OpenBillCreatedBy")
+  chatMessagesSent  ChatMessage[]      @relation("ChatMessageSentBy")
 
   @@index([role, isActive])
 }
@@ -426,28 +427,37 @@ model PurchaseOrderItem {
 }
 
 model BusinessSettings {
-  id                String    @id @default("default")
-  businessName      String    @default("Salon & Hair Studio")
-  currencyCode      String    @default("INR")
-  currencySymbol    String    @default("₹")
-  lowStockThreshold Int       @default(4)
+  id                 String    @id @default("default")
+  businessName       String    @default("Salon & Hair Studio")
+  currencyCode       String    @default("INR")
+  currencySymbol     String    @default("₹")
+  lowStockThreshold  Int       @default(4)
   /// What the owner counted in the cash drawer and the bank at `openingAt`; the running
   /// balances start from here. All null until the owner sets them.
-  openingCash       Decimal?  @db.Decimal(12, 2)
-  openingBank       Decimal?  @db.Decimal(12, 2)
-  openingAt         DateTime? @db.Timestamptz(3)
+  openingCash        Decimal?  @db.Decimal(12, 2)
+  openingBank        Decimal?  @db.Decimal(12, 2)
+  openingAt          DateTime? @db.Timestamptz(3)
   /// The shop's owners (partners), picked when one of them takes money from the shop.
-  ownerNames        String[]  @default([])
+  ownerNames         String[]  @default([])
+  /// Shop hours ("10:00" / "20:00", shop time): a WhatsApp reply is only late inside them.
+  shopOpensAt        String    @default("10:00")
+  shopClosesAt       String    @default("20:00")
+  /// Minutes (in shop hours) within which a customer message should be answered.
+  replyTargetMinutes Int       @default(15)
+  /// Numbers that get the 11 AM / 8 PM WhatsApp lead summary.
+  summaryPhones      String[]  @default([])
   /// WhatsApp texts behind the customer buttons; null = the app's built-in wording.
-  serviceMessage    String?
-  replaceMessage    String?
-  missYouMessage    String?
-  paymentMessage    String?
+  serviceMessage     String?
+  replaceMessage     String?
+  missYouMessage     String?
+  paymentMessage     String?
   /// The second replacement message, sent 15 days after the first.
   replaceAgainMessage String?
   /// The text sent with a bill on WhatsApp, with {items}, {total}, {link}, ... filled in per bill. Null = built-in text.
-  billMessage         String?
-  updatedAt         DateTime  @updatedAt @db.Timestamptz(3)
+  billMessage        String?
+  /// Saved answers for the WhatsApp inbox (prices, address, ...), edited by the owner.
+  quickReplies       String[]  @default([])
+  updatedAt          DateTime  @updatedAt @db.Timestamptz(3)
 }
 
 model AuditLog {
@@ -493,6 +503,7 @@ model Employee {
   advances   EmployeeAdvance[]
   attendance Attendance[]
   openBills  OpenBill[]         @relation("OpenBillEmployees")
+  chats      Chat[]             @relation("ChatEmployees")
   bills      Bill[]             @relation("BillEmployees")
 
   @@index([isActive, name])
@@ -630,6 +641,8 @@ model EnquiryCall {
   note       String?
   /// The date picked with COMING / CALL_BACK, or tomorrow for NO_ANSWER.
   followUpOn DateTime?  @db.Timestamptz(3)
+  /// Set from a WhatsApp chat, not a phone call.
+  viaChat    Boolean    @default(false)
   calledById String
   calledAt   DateTime   @default(now()) @db.Timestamptz(3)
 
@@ -670,13 +683,14 @@ model Customer {
   updatedAt      DateTime   @updatedAt @db.Timestamptz(3)
 
   contacts CustomerContact[]
+  chat     Chat?
 
   @@index([source, firstContactAt])
   @@index([firstContactAt])
 }
 
-/// A message the customer sent us (WhatsApp). Kept for counting forever; the text itself
-/// is wiped after 90 days so the shop holds as little personal data as it needs.
+/// A message the customer sent us (WhatsApp), for the Marketing report and the customer's
+/// timeline. The full conversation, replies included, lives in Chat / ChatMessage.
 model CustomerContact {
   id          String     @id @default(cuid())
   customerId  String
@@ -694,6 +708,145 @@ model CustomerContact {
 
   @@index([customerId, receivedAt])
   @@index([receivedAt])
+}
+
+// ---------- WhatsApp inbox ----------
+
+enum ChatStatus {
+  OPEN
+  /// Hidden from the main list; a new message from the customer opens it again.
+  DONE
+}
+
+enum ChatDirection {
+  IN
+  OUT
+}
+
+enum ChatOrigin {
+  /// The customer wrote it.
+  CUSTOMER
+  /// Typed in this app.
+  APP
+  /// Typed in the WhatsApp Business app on the shop's phone (Coexistence echo).
+  PHONE
+}
+
+enum ChatMessageStatus {
+  /// Ours, handed to Meta, no answer yet.
+  PENDING
+  SENT
+  DELIVERED
+  READ
+  FAILED
+  /// The customer's message.
+  RECEIVED
+}
+
+/// The shop's WhatsApp conversation with one customer. Kept forever.
+model Chat {
+  id                 String     @id @default(cuid())
+  customerId         String     @unique
+  status             ChatStatus @default(OPEN)
+  /// Messages the customer sent since someone last opened the chat in this app.
+  unreadCount        Int        @default(0)
+  lastMessageAt      DateTime   @db.Timestamptz(3)
+  lastMessagePreview String?
+  /// The customer's last message: free replies are allowed for 24 hours after it.
+  lastIncomingAt     DateTime?  @db.Timestamptz(3)
+  /// The first customer message nobody has answered yet; null when nothing is waiting.
+  awaitingSince      DateTime?  @db.Timestamptz(3)
+  /// When the wait becomes late (reply target counted in shop hours).
+  replyDueAt         DateTime?  @db.Timestamptz(3)
+  /// The latest ad they messaged from (campaign filter and list chip).
+  lastAdId           String?
+  lastAdHeadline     String?
+  createdAt          DateTime   @default(now()) @db.Timestamptz(3)
+  updatedAt          DateTime   @updatedAt @db.Timestamptz(3)
+
+  customer  Customer      @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  /// Who is looking after the customer; a label only (several allowed, like open bills).
+  employees Employee[]    @relation("ChatEmployees")
+  messages  ChatMessage[]
+
+  @@index([status, lastMessageAt])
+  @@index([lastMessageAt])
+  @@index([replyDueAt])
+}
+
+/// A Meta ad seen in WhatsApp messages and the campaign it belongs to, read from Meta (ads_read).
+model MetaAd {
+  adId         String   @id
+  adName       String?
+  adsetName    String?
+  /// Null when Meta could not tell (deleted ad, no access): shown as "Unknown campaign".
+  campaignId   String?
+  campaignName String?
+  /// When Meta was last asked.
+  fetchedAt    DateTime @db.Timestamptz(3)
+
+  @@index([campaignId])
+}
+
+model ChatMessage {
+  id           String            @id @default(cuid())
+  chatId       String
+  direction    ChatDirection
+  origin       ChatOrigin
+  /// WhatsApp's id ("wamid..."); keeps one copy when Meta sends the same message twice.
+  waMessageId  String?           @unique
+  /// text, image, audio, video, document, sticker, location, template, ...
+  type         String
+  text         String?
+  /// Meta's media id (images, voice notes, ...) and its file type.
+  mediaId      String?
+  mediaMime    String?
+  /// Approved template the message was sent with.
+  templateName String?
+  status       ChatMessageStatus
+  /// Meta's reason when a message could not be delivered.
+  error        String?
+  /// Came from the one-time import of older chats.
+  fromHistory  Boolean           @default(false)
+  sentById     String?
+  /// When it was sent / received (Meta's time).
+  at           DateTime          @db.Timestamptz(3)
+  createdAt    DateTime          @default(now()) @db.Timestamptz(3)
+
+  chat   Chat  @relation(fields: [chatId], references: [id], onDelete: Cascade)
+  sentBy User? @relation("ChatMessageSentBy", fields: [sentById], references: [id], onDelete: SetNull)
+
+  @@index([chatId, at])
+}
+
+/// The shop's own WhatsApp number, connected from Settings (Meta Embedded Signup + Coexistence).
+/// One row ("default"). Without it the app uses the WHATSAPP_* values from the environment.
+model WhatsappConnection {
+  id                String    @id @default("default")
+  phoneNumberId     String
+  businessAccountId String
+  displayPhone      String
+  verifiedName      String?
+  /// Meta access token, encrypted (lib/secret-box).
+  tokenSealed       String
+  /// Null = Meta gave no end date.
+  tokenExpiresAt    DateTime? @db.Timestamptz(3)
+  connectedAt       DateTime  @db.Timestamptz(3)
+  /// Setup steps after connecting; null = still to do (Settings shows "Finish setup").
+  subscribedAt      DateTime? @db.Timestamptz(3)
+  contactsAskedAt   DateTime? @db.Timestamptz(3)
+  historyAskedAt    DateTime? @db.Timestamptz(3)
+  /// 0-100, as Meta reports it while old chats arrive.
+  historyProgress   Int       @default(0)
+  historyDeclined   Boolean   @default(false)
+  disconnectedAt    DateTime? @db.Timestamptz(3)
+  disconnectReason  String?
+}
+
+/// Names saved in the shop phone's contact list, used to name WhatsApp chats.
+model WhatsappContact {
+  phoneKey String @id
+  name     String
 }
 
 // ---------- Attendance ----------

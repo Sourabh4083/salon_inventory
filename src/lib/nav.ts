@@ -4,10 +4,12 @@ import type { Permission } from "@/lib/permissions";
 export type NavItem = {
   href: string;
   label: string;
-  icon: "dashboard" | "inventory" | "low" | "out" | "activity" | "users" | "settings" | "scan" | "billing" | "newbill" | "reports" | "pricing" | "employees" | "orders" | "expenses" | "calls" | "attendance" | "customers";
+  icon: "dashboard" | "inventory" | "low" | "out" | "activity" | "users" | "settings" | "scan" | "billing" | "newbill" | "reports" | "pricing" | "employees" | "orders" | "expenses" | "calls" | "attendance" | "customers" | "inbox" | "campaigns";
   permission?: Permission;
   /** Marks the route as active for nested paths too. */
   exact?: boolean;
+  /** Shows the unread WhatsApp chats count. */
+  unreadBadge?: boolean;
 };
 
 export type NavGroup = { label?: string; items: NavItem[] };
@@ -22,8 +24,10 @@ export const NAV_GROUPS: NavGroup[] = [
       { href: "/billing/new", label: "New Bill", icon: "newbill", permission: "bill.create" },
       { href: "/billing", label: "Bills", icon: "billing", permission: "bill.view", exact: true },
       { href: "/expenses", label: "Expenses", icon: "expenses", permission: "expense.record" },
+      { href: "/inbox", label: "WhatsApp", icon: "inbox", permission: "inbox.use", unreadBadge: true },
       { href: "/customers", label: "Customers", icon: "customers", permission: "customer.view" },
       { href: "/calls", label: "Calls", icon: "calls", permission: "enquiry.manage" },
+      { href: "/campaigns", label: "Campaigns", icon: "campaigns", permission: "report.view" },
       { href: "/reports", label: "Sales Reports", icon: "reports", permission: "report.view" },
     ],
   },
