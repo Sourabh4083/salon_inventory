@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
-import { Banknote, BellRing, Check, Clock, CreditCard, Hourglass, LoaderCircle, Minus, Plus, Receipt, Scissors, Search, Smartphone, Split, Trash2, X } from "lucide-react";
+import { Banknote, BellRing, Boxes, Check, Clock, CreditCard, Hourglass, LoaderCircle, Minus, Plus, Receipt, Scissors, Search, Smartphone, Split, Trash2, User, X } from "lucide-react";
 import { lookupProductByCodeAction, quickSearchProductsAction } from "@/app/actions/products";
 import { createBillAction, discardOpenBillAction, saveOpenBillAction, updateBillAction } from "@/app/actions/billing";
 import type { ProductDTO } from "@/lib/services/products";
@@ -37,7 +37,15 @@ type Line = {
   quantity: number;
   unitPrice: string; // human-typed, e.g. "600"
   available?: number; // products only
+  /** Products only: the saved prices, so the Normal / Wholesale switch can fill them in. */
+  sellingPrice?: string | null;
+  wholesalePrice?: string | null;
 };
+
+/** The saved price for a product in this mode; blank when none is saved. */
+const listPrice = (p: { sellingPrice?: string | null; wholesalePrice?: string | null }, wholesale: boolean) => trimMoney((wholesale ? p.wholesalePrice : p.sellingPrice) ?? "");
+
+const samePrice = (a: string, b: string) => (a.trim() === "" || b === "" ? a.trim() === b : toPaise(a) === toPaise(b));
 
 const PAYMENTS: { value: PaymentMethod; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
   { value: "CASH", label: "Cash", icon: Banknote },
@@ -56,6 +64,7 @@ const LOST_CONNECTION_OPEN = "Couldn't reach the server. The bill is still here:
 
 type BillDraft = {
   requestKey: string;
+  wholesale?: boolean;
   lines: Omit<Line, "key">[];
   serviceIds: string[];
   employeeIds: string[];
@@ -102,6 +111,7 @@ function writeDraft(draft: BillDraft | null) {
 export type BillEditInit = {
   billId: string;
   billNumber: string;
+  wholesale: boolean;
   /** "2026-09-27T18:30" in the salon's local time. */
   billedAt: string;
   customerName: string;
@@ -126,6 +136,7 @@ export type BillEditInit = {
 /** A bill kept open for a customer still in the shop, loaded to add more or to complete. */
 export type OpenBillInit = {
   id: string;
+  wholesale: boolean;
   employeeIds: string[];
   customerName: string;
   customerPhone: string;
@@ -157,6 +168,15 @@ export function BillComposer({
   const router = useRouter();
   const init = edit ?? open;
   const [lines, setLines] = useState<Line[]>(() => (init ? init.lines.map((l) => ({ ...l, key: nextKey() })) : []));
+  const [wholesale, setWholesale] = useState(init?.wholesale ?? false);
+  /** Prices still at the saved price follow the switch; a price typed by hand stays. */
+  const switchWholesale = (next: boolean) => {
+    if (next === wholesale) return;
+    setWholesale(next);
+    setLines((prev) =>
+      prev.map((l) => (l.kind === "PRODUCT" && l.sellingPrice !== undefined && samePrice(l.unitPrice, listPrice(l, wholesale)) ? { ...l, unitPrice: listPrice(l, next) } : l)),
+    );
+  };
   // Products that need servicing: known for loaded lines, learned from search for new ones.
   const [serviceIds, setServiceIds] = useState(() => new Set(serviceProductIds));
   const [employeeIds, setEmployeeIds] = useState<string[]>(init?.employeeIds ?? []);
@@ -190,6 +210,7 @@ export function BillComposer({
   const startOver = () => {
     writeDraft(null);
     setLines([]);
+    setWholesale(false);
     setServiceIds(new Set());
     setEmployeeIds([]);
     setCustomerName("");
@@ -213,6 +234,7 @@ export function BillComposer({
     const draft = readDraft();
     if (!draft || draft.lines.length === 0) return;
     setLines(draft.lines.map((l) => ({ ...l, key: nextKey() })));
+    setWholesale(Boolean(draft.wholesale));
     setServiceIds(new Set(draft.serviceIds ?? []));
     // Someone who left the shop since can't be picked any more.
     setEmployeeIds((draft.employeeIds ?? []).filter((id) => employees.some((e) => e.id === id)));
@@ -238,7 +260,18 @@ export function BillComposer({
       started
         ? {
             requestKey,
-            lines: lines.map((l) => ({ kind: l.kind, productId: l.productId, serviceId: l.serviceId, name: l.name, quantity: l.quantity, unitPrice: l.unitPrice, available: l.available })),
+            wholesale,
+            lines: lines.map((l) => ({
+              kind: l.kind,
+              productId: l.productId,
+              serviceId: l.serviceId,
+              name: l.name,
+              quantity: l.quantity,
+              unitPrice: l.unitPrice,
+              available: l.available,
+              sellingPrice: l.sellingPrice,
+              wholesalePrice: l.wholesalePrice,
+            })),
             serviceIds: [...serviceIds],
             employeeIds,
             customerName,
@@ -253,7 +286,7 @@ export function BillComposer({
           }
         : null,
     );
-  }, [isNew, requestKey, lines, serviceIds, employeeIds, customerName, customerPhone, discount, payment, payLater, paidNow, split, parts, notes]);
+  }, [isNew, requestKey, wholesale, lines, serviceIds, employeeIds, customerName, customerPhone, discount, payment, payLater, paidNow, split, parts, notes]);
 
   const totals = useMemo(() => {
     const subtotal = lines.reduce((sum, l) => sum + toPaise(l.unitPrice) * l.quantity, 0);
@@ -275,6 +308,10 @@ export function BillComposer({
   }, [lines, discount, payLater, paidNow, split, parts]);
 
   const addProduct = (p: ProductDTO) => {
+    if (p.shopUseOnly) {
+      toast.error(`${p.name} is only for shop use and can't be sold.`);
+      return;
+    }
     const available = availableFor(p);
     if (available <= 0) {
       toast.error(`${p.name} is out of stock.`);
@@ -298,8 +335,10 @@ export function BillComposer({
           productId: p.id,
           name: p.name,
           quantity: 1,
-          unitPrice: p.sellingPrice ? trimMoney(p.sellingPrice) : "",
+          unitPrice: listPrice(p, wholesale),
           available,
+          sellingPrice: p.sellingPrice,
+          wholesalePrice: p.wholesalePrice,
         },
       ];
     });
@@ -341,6 +380,7 @@ export function BillComposer({
     }
     if (edit && !billedAt) return setFormError("Enter the bill date and time.");
     const payload = {
+      wholesale,
       items: lines.map((l) =>
         l.kind === "PRODUCT"
           ? { kind: "PRODUCT" as const, productId: l.productId!, quantity: l.quantity, unitPrice: l.unitPrice }
@@ -406,6 +446,7 @@ export function BillComposer({
       try {
         res = await saveOpenBillAction({
           id: open?.id,
+          wholesale,
           employeeIds,
           customerName,
           customerPhone,
@@ -455,7 +496,7 @@ export function BillComposer({
         <section className="rounded-2xl border bg-card p-4 shadow-xs sm:p-5">
           <h2 className="font-heading text-lg">Products</h2>
           <p className="mt-0.5 text-sm text-muted-foreground">Scan a barcode or search by name. Enter adds the first match.</p>
-          <ProductSearch onPick={addProduct} currencySymbol={currencySymbol} availableFor={availableFor} />
+          <ProductSearch onPick={addProduct} currencySymbol={currencySymbol} availableFor={availableFor} wholesale={wholesale} />
         </section>
 
         <section className="rounded-2xl border bg-card p-4 shadow-xs sm:p-5">
@@ -534,6 +575,14 @@ export function BillComposer({
           </span>
         </div>
 
+        <div className="border-b px-4 py-3 sm:px-5">
+          <div role="radiogroup" aria-label="Bill type" className="grid grid-cols-2 gap-2">
+            <PaymentOption selected={!wholesale} onClick={() => switchWholesale(false)} icon={User} label="Normal" />
+            <PaymentOption selected={wholesale} onClick={() => switchWholesale(true)} icon={Boxes} label="Wholesale" />
+          </div>
+          {wholesale ? <p className="mt-2 text-xs text-muted-foreground">Wholesale prices are filled in; you can change them. No servicing reminders are started.</p> : null}
+        </div>
+
         {lines.length === 0 ? (
           <p className="px-5 py-10 text-center text-sm text-muted-foreground">Nothing added yet. Scan or search a product, or tap a service.</p>
         ) : (
@@ -591,6 +640,11 @@ export function BillComposer({
                     </div>
                     <p className="w-24 shrink-0 text-right font-semibold tabular-nums">{formatMoney(fromPaise(lineTotal), currencySymbol)}</p>
                   </div>
+                  {wholesale && l.kind === "PRODUCT" && l.wholesalePrice === null ? (
+                    <p className="text-xs text-amber-700 dark:text-amber-300">
+                      No wholesale price saved{l.sellingPrice ? ` (normal ${formatMoney(l.sellingPrice, currencySymbol)})` : ""}. {l.unitPrice.trim() === "" ? "Type the price." : ""}
+                    </p>
+                  ) : null}
                   {over ? <p className="text-xs text-destructive">Only {l.available} in stock.</p> : null}
                 </li>
               );
@@ -635,7 +689,7 @@ export function BillComposer({
             required={payLater}
             currencySymbol={currencySymbol}
           />
-          {!customerPhone.trim() && lines.some((l) => l.productId && serviceIds.has(l.productId)) ? (
+          {!wholesale && !customerPhone.trim() && lines.some((l) => l.productId && serviceIds.has(l.productId)) ? (
             <p className="-mt-2 flex items-start gap-2 rounded-xl bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:bg-amber-500/10 dark:text-amber-200">
               <BellRing className="mt-0.5 size-4 shrink-0" /> Add the customer&apos;s mobile to get WhatsApp servicing reminders on the Customers page.
             </p>
@@ -894,7 +948,7 @@ function SplitInputs({
   );
 }
 
-function ProductSearch({ onPick, currencySymbol, availableFor }: { onPick: (p: ProductDTO) => void; currencySymbol: string; availableFor: (p: ProductDTO) => number }) {
+function ProductSearch({ onPick, currencySymbol, availableFor, wholesale }: { wholesale: boolean; onPick: (p: ProductDTO) => void; currencySymbol: string; availableFor: (p: ProductDTO) => number }) {
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<ProductDTO[]>([]);
   const [loading, setLoading] = useState(false);
@@ -918,7 +972,7 @@ function ProductSearch({ onPick, currencySymbol, availableFor }: { onPick: (p: P
     }
     setLoading(true);
     timer.current = setTimeout(async () => {
-      const res = await quickSearchProductsAction(value);
+      const res = await quickSearchProductsAction(value, true);
       if (seq.current !== id) return;
       setResults(res.ok ? res.data : []);
       setLoading(false);
@@ -978,7 +1032,7 @@ function ProductSearch({ onPick, currencySymbol, availableFor }: { onPick: (p: P
                   <div className="min-w-0 flex-1">
                     <p className="truncate font-medium">{p.name}</p>
                     <p className="truncate text-xs text-muted-foreground">
-                      {p.categoryName} · {formatMoney(p.sellingPrice, currencySymbol)}
+                      {p.categoryName} · {wholesale ? (p.wholesalePrice ? `${formatMoney(p.wholesalePrice, currencySymbol)} wholesale` : "no wholesale price") : formatMoney(p.sellingPrice, currencySymbol)}
                       {p.barcode ? ` · ${p.barcode}` : ""}
                     </p>
                   </div>

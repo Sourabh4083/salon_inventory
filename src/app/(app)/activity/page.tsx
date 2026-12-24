@@ -14,7 +14,7 @@ import { DownloadExcelButton } from "@/components/app/download-excel-button";
 
 export const metadata: Metadata = { title: "Stock Activity" };
 
-const TYPES = new Set<MovementType>(["INITIAL_STOCK", "STOCK_IN", "SALE", "ADJUSTMENT", "BILL_CANCELLED", "BILL_EDITED"]);
+const TYPES = new Set<MovementType>(["INITIAL_STOCK", "STOCK_IN", "SALE", "ADJUSTMENT", "BILL_CANCELLED", "BILL_EDITED", "SHOP_USE"]);
 
 export default async function ActivityPage({ searchParams }: { searchParams: Promise<{ type?: string; page?: string; size?: string }> }) {
   await requirePermissionPage("stock.history.view");

@@ -17,7 +17,7 @@ import { EmptyState } from "@/components/app/empty-state";
 import { cn } from "@/lib/utils";
 
 function MarginCell({ product, currencySymbol, compact }: { product: ProductDTO; currencySymbol: string; compact?: boolean }) {
-  const m = computeMargin(product.costPrice, product.sellingPrice);
+  const m = computeMargin(product.costPrice, product.shopUseOnly ? null : product.sellingPrice);
   if (m.profit == null) return <span className="text-muted-foreground">—</span>;
   const negative = Number(m.profit) < 0;
   return (
@@ -30,7 +30,22 @@ function MarginCell({ product, currencySymbol, compact }: { product: ProductDTO;
 
 function isBelowCost(p: ProductDTO) {
   const m = computeMargin(p.costPrice, p.sellingPrice);
-  return m.profit != null && Number(m.profit) < 0;
+  return !p.shopUseOnly && m.profit != null && Number(m.profit) < 0;
+}
+
+function SellingCell({ product, currencySymbol }: { product: ProductDTO; currencySymbol: string }) {
+  return product.shopUseOnly ? <span className="text-xs text-muted-foreground">Shop use only</span> : <>{formatMoney(product.sellingPrice, currencySymbol)}</>;
+}
+
+function WholesaleCell({ product, currencySymbol }: { product: ProductDTO; currencySymbol: string }) {
+  if (product.shopUseOnly) return <span className="text-muted-foreground">—</span>;
+  const below = Number(computeMargin(product.costPrice, product.wholesalePrice).profit ?? 0) < 0;
+  return (
+    <span className={below ? "font-semibold text-destructive" : undefined}>
+      {formatMoney(product.wholesalePrice, currencySymbol)}
+      {below ? <span className="block text-[11px] font-semibold uppercase">Below cost</span> : null}
+    </span>
+  );
 }
 
 export function PricingTable({ products, currencySymbol, emptyQuery }: { products: ProductDTO[]; currencySymbol: string; emptyQuery?: string }) {
@@ -63,14 +78,22 @@ export function PricingTable({ products, currencySymbol, emptyQuery }: { product
                 <Pencil /> Edit
               </Button>
             </div>
-            <dl className="mt-3 grid grid-cols-3 gap-2 text-sm">
+            <dl className="mt-3 grid grid-cols-2 gap-2 text-sm sm:grid-cols-4">
               <div>
                 <dt className="text-xs text-muted-foreground">Cost</dt>
                 <dd className="font-medium tabular-nums">{formatMoney(p.costPrice, currencySymbol)}</dd>
               </div>
               <div>
                 <dt className="text-xs text-muted-foreground">Selling</dt>
-                <dd className="font-medium tabular-nums">{formatMoney(p.sellingPrice, currencySymbol)}</dd>
+                <dd className="font-medium tabular-nums">
+                  <SellingCell product={p} currencySymbol={currencySymbol} />
+                </dd>
+              </div>
+              <div>
+                <dt className="text-xs text-muted-foreground">Wholesale</dt>
+                <dd className="font-medium tabular-nums">
+                  <WholesaleCell product={p} currencySymbol={currencySymbol} />
+                </dd>
               </div>
               <div>
                 <dt className="text-xs text-muted-foreground">Profit</dt>
@@ -86,7 +109,7 @@ export function PricingTable({ products, currencySymbol, emptyQuery }: { product
       {/* Desktop table */}
       <div className="hidden overflow-hidden rounded-2xl border bg-card shadow-xs lg:block">
         <div className="overflow-x-auto">
-          <Table className="min-w-[900px]">
+          <Table className="min-w-[1000px]">
             <TableHeader>
               <TableRow className="bg-muted/50 hover:bg-muted/50">
                 <TableHead className="pl-4">Product</TableHead>
@@ -94,6 +117,7 @@ export function PricingTable({ products, currencySymbol, emptyQuery }: { product
                 <TableHead className="text-right">Stock</TableHead>
                 <TableHead className="text-right">Cost price</TableHead>
                 <TableHead className="text-right">Selling price</TableHead>
+                <TableHead className="text-right">Wholesale price</TableHead>
                 <TableHead className="text-right">Profit / unit (margin)</TableHead>
                 <TableHead className="text-right">Stock value at cost</TableHead>
                 <TableHead className="pr-4 text-right">Actions</TableHead>
@@ -102,7 +126,7 @@ export function PricingTable({ products, currencySymbol, emptyQuery }: { product
             <TableBody>
               {products.map((p) => {
                 const below = isBelowCost(p);
-                const missing = p.costPrice == null || p.sellingPrice == null;
+                const missing = p.costPrice == null || (!p.shopUseOnly && p.sellingPrice == null);
                 return (
                   <TableRow key={p.id} className={cn(below && "bg-destructive/5 hover:bg-destructive/10")}>
                     <TableCell className="pl-4">
@@ -114,7 +138,12 @@ export function PricingTable({ products, currencySymbol, emptyQuery }: { product
                     <TableCell className="text-sm">{p.categoryName}</TableCell>
                     <TableCell className="text-right tabular-nums">{p.quantity}</TableCell>
                     <TableCell className="text-right tabular-nums">{formatMoney(p.costPrice, currencySymbol)}</TableCell>
-                    <TableCell className="text-right tabular-nums">{formatMoney(p.sellingPrice, currencySymbol)}</TableCell>
+                    <TableCell className="text-right tabular-nums">
+                      <SellingCell product={p} currencySymbol={currencySymbol} />
+                    </TableCell>
+                    <TableCell className="text-right tabular-nums">
+                      <WholesaleCell product={p} currencySymbol={currencySymbol} />
+                    </TableCell>
                     <TableCell className="text-right">
                       <MarginCell product={p} currencySymbol={currencySymbol} />
                       {below ? <span className="ml-2 rounded-full bg-destructive/10 px-2 py-0.5 text-[11px] font-semibold text-destructive uppercase">Below cost</span> : null}
@@ -157,6 +186,8 @@ function EditPricesDialog({ product, currencySymbol, onOpenChange }: { product: 
 function EditPricesForm({ product, currencySymbol, close }: { product: ProductDTO; currencySymbol: string; close: () => void }) {
   const [cost, setCost] = useState(product.costPrice ? trimMoney(product.costPrice) : "");
   const [selling, setSelling] = useState(product.sellingPrice ? trimMoney(product.sellingPrice) : "");
+  const [wholesale, setWholesale] = useState(product.wholesalePrice ? trimMoney(product.wholesalePrice) : "");
+  const wholesaleBelowCost = Number(computeMargin(cost || null, wholesale || null).profit ?? 0) < 0;
   const [fieldErr, setFieldErr] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
   const [pending, start] = useTransition();
@@ -167,14 +198,14 @@ function EditPricesForm({ product, currencySymbol, close }: { product: ProductDT
     setFieldErr({});
     setError(null);
     start(async () => {
-      const res = await updateProductPricesAction(product.id, { costPrice: cost, sellingPrice: selling });
+      const res = await updateProductPricesAction(product.id, { costPrice: cost, sellingPrice: selling, wholesalePrice: wholesale });
       if (!res.ok) {
         setFieldErr(res.fieldErrors ?? {});
         setError(res.fieldErrors ? null : res.error);
         return;
       }
       toast.success("Prices updated", {
-        description: `${res.data.name} · cost ${formatMoney(res.data.costPrice, currencySymbol)} · selling ${formatMoney(res.data.sellingPrice, currencySymbol)}`,
+        description: `${res.data.name} · cost ${formatMoney(res.data.costPrice, currencySymbol)}${res.data.shopUseOnly ? "" : ` · selling ${formatMoney(res.data.sellingPrice, currencySymbol)} · wholesale ${formatMoney(res.data.wholesalePrice, currencySymbol)}`}`,
       });
       close();
     });
@@ -186,11 +217,19 @@ function EditPricesForm({ product, currencySymbol, close }: { product: ProductDT
         <Field label={`Cost price (${currencySymbol})`} htmlFor="edit-cost" error={fieldErr.costPrice}>
           <Input id="edit-cost" className="h-11 text-base" inputMode="decimal" value={cost} onChange={(e) => setCost(e.target.value)} placeholder="e.g. 450" autoFocus aria-invalid={Boolean(fieldErr.costPrice)} />
         </Field>
+        {product.shopUseOnly ? null : (
+        <>
         <Field label={`Selling price (${currencySymbol})`} htmlFor="edit-selling" error={fieldErr.sellingPrice}>
           <Input id="edit-selling" className="h-11 text-base" inputMode="decimal" value={selling} onChange={(e) => setSelling(e.target.value)} placeholder="e.g. 600" aria-invalid={Boolean(fieldErr.sellingPrice)} />
         </Field>
+        <Field label={`Wholesale price (${currencySymbol})`} htmlFor="edit-wholesale" error={fieldErr.wholesalePrice} hint="Optional. Filled in on a wholesale bill.">
+          <Input id="edit-wholesale" className="h-11 text-base" inputMode="decimal" value={wholesale} onChange={(e) => setWholesale(e.target.value)} placeholder="e.g. 520" aria-invalid={Boolean(fieldErr.wholesalePrice)} />
+        </Field>
+        </>
+        )}
       </div>
-      <p className="rounded-lg bg-muted/50 px-3 py-2 text-sm">
+      {!product.shopUseOnly && wholesaleBelowCost ? <p className="text-sm text-destructive">The wholesale price is below the cost price.</p> : null}
+      <p className={cn("rounded-lg bg-muted/50 px-3 py-2 text-sm", product.shopUseOnly && "hidden")}>
         Profit per unit:{" "}
         {preview.profit != null ? (
           <span className={cn("font-semibold tabular-nums", Number(preview.profit) < 0 ? "text-destructive" : "text-emerald-700 dark:text-emerald-300")}>

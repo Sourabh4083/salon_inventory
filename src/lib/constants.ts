@@ -20,6 +20,7 @@ export const MOVEMENT_LABEL: Record<MovementType, string> = {
   ADJUSTMENT: "Adjustment",
   BILL_CANCELLED: "Bill cancelled",
   BILL_EDITED: "Bill edited",
+  SHOP_USE: "Used in shop",
 };
 
 /**

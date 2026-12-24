@@ -29,6 +29,10 @@ export type ProductDTO = {
   description: string | null;
   costPrice: string | null;
   sellingPrice: string | null;
+  /** Price on a wholesale bill; null when none is saved. */
+  wholesalePrice: string | null;
+  /** Only used in the shop: not offered on bills. */
+  shopUseOnly: boolean;
   quantity: number;
   lowStockThreshold: number | null;
   effectiveThreshold: number;
@@ -53,6 +57,8 @@ export type MovementDTO = {
   previousQuantity: number;
   newQuantity: number;
   unitCost: string | null;
+  /** A "used in shop" entry that was undone. */
+  undone: boolean;
   note: string | null;
   performedById: string;
   performedByName: string;
@@ -87,6 +93,8 @@ export function toProductDTO(p: ProductRow, globalThreshold: number): ProductDTO
     description: p.description,
     costPrice: p.costPrice ? p.costPrice.toString() : null,
     sellingPrice: p.sellingPrice ? p.sellingPrice.toString() : null,
+    wholesalePrice: p.wholesalePrice ? p.wholesalePrice.toString() : null,
+    shopUseOnly: p.shopUseOnly,
     quantity: p.quantity,
     lowStockThreshold: p.lowStockThreshold,
     effectiveThreshold: threshold,
@@ -121,6 +129,7 @@ export function toMovementDTO(m: MovementRow): MovementDTO {
     previousQuantity: m.previousQuantity,
     newQuantity: m.newQuantity,
     unitCost: m.unitCost ? m.unitCost.toString() : null,
+    undone: m.undoneAt !== null,
     note: m.note,
     performedById: m.performedById,
     performedByName: m.performedBy.name,
@@ -208,6 +217,8 @@ export type ListProductsParams = {
   pageSize?: number;
   includeArchived?: boolean;
   archivedOnly?: boolean;
+  /** For bills: leaves out products that are only for shop use. */
+  sellableOnly?: boolean;
 };
 
 export async function listProducts(params: ListProductsParams = {}) {
@@ -220,6 +231,7 @@ export async function listProducts(params: ListProductsParams = {}) {
   if (params.archivedOnly) where.status = "ARCHIVED";
   else if (!params.includeArchived) where.status = "ACTIVE";
   if (params.categoryId) where.categoryId = params.categoryId;
+  if (params.sellableOnly) where.shopUseOnly = false;
   if (params.stockStatus) where.AND = [stockStatusWhere(params.stockStatus, settings.lowStockThreshold)];
   if (search) {
     where.OR = [
@@ -302,7 +314,7 @@ type UpdateInput = z.output<typeof productUpdateSchema>;
 export async function createProduct(input: CreateInput, actor: SessionUser): Promise<ProductDTO> {
   const settings = await getSettings();
   // Prices are owner-only: a manager's product is created without them.
-  if (actor.role !== "OWNER") input = { ...input, costPrice: null, sellingPrice: null };
+  if (actor.role !== "OWNER") input = { ...input, costPrice: null, sellingPrice: null, wholesalePrice: null };
   try {
     const created = await prisma.$transaction(async (tx) => {
       const category = await tx.category.findUnique({ where: { id: input.categoryId } });
@@ -318,6 +330,8 @@ export async function createProduct(input: CreateInput, actor: SessionUser): Pro
           description: input.description,
           costPrice: input.costPrice,
           sellingPrice: input.sellingPrice,
+          wholesalePrice: input.wholesalePrice,
+          shopUseOnly: input.shopUseOnly,
           quantity: input.startingQuantity,
           lowStockThreshold: input.lowStockThreshold,
           unit: input.unit,
@@ -376,6 +390,8 @@ export async function updateProduct(id: string, input: UpdateInput, actor: Sessi
         description: input.description,
         costPrice: input.costPrice,
         sellingPrice: input.sellingPrice,
+        wholesalePrice: input.wholesalePrice,
+        shopUseOnly: input.shopUseOnly,
         unit: input.unit,
         location: input.location,
         notes: input.notes,
@@ -421,7 +437,7 @@ export async function updateProduct(id: string, input: UpdateInput, actor: Sessi
 
 type PricesInput = z.output<typeof productPricesSchema>;
 
-/** Owner only: change cost / selling price from the Prices & Margins page. */
+/** Owner only: change cost / selling / wholesale price from the Prices & Margins page. */
 export async function updateProductPrices(id: string, input: PricesInput, actor: SessionUser): Promise<ProductDTO> {
   if (actor.role !== "OWNER") throw new AppError("Only the owner can change prices.", "FORBIDDEN");
   const settings = await getSettings();
@@ -431,9 +447,10 @@ export async function updateProductPrices(id: string, input: PricesInput, actor:
     const changed: string[] = [];
     if ((existing.costPrice?.toString() ?? null) !== input.costPrice) changed.push("costPrice");
     if ((existing.sellingPrice?.toString() ?? null) !== input.sellingPrice) changed.push("sellingPrice");
+    if ((existing.wholesalePrice?.toString() ?? null) !== input.wholesalePrice) changed.push("wholesalePrice");
     const product = await tx.product.update({
       where: { id },
-      data: { costPrice: input.costPrice, sellingPrice: input.sellingPrice, updatedById: actor.id },
+      data: { costPrice: input.costPrice, sellingPrice: input.sellingPrice, wholesalePrice: input.wholesalePrice, updatedById: actor.id },
       include: productInclude,
     });
     if (changed.length) {
@@ -442,7 +459,7 @@ export async function updateProductPrices(id: string, input: PricesInput, actor:
         entityType: "Product",
         entityId: id,
         summary: `Changed prices of ${product.productNumber} "${product.name}" (${changed.join(", ")})`,
-        metadata: { changedFields: changed, costPrice: input.costPrice, sellingPrice: input.sellingPrice },
+        metadata: { changedFields: changed, costPrice: input.costPrice, sellingPrice: input.sellingPrice, wholesalePrice: input.wholesalePrice },
         actorId: actor.id,
       });
     }
@@ -465,17 +482,25 @@ export type PricingSummary = {
 export async function getPricingSummary(): Promise<PricingSummary> {
   const rows = await prisma.product.findMany({
     where: { status: "ACTIVE" },
-    select: { quantity: true, costPrice: true, sellingPrice: true },
+    select: { quantity: true, costPrice: true, sellingPrice: true, shopUseOnly: true },
   });
   let missingCost = 0;
   let missingSelling = 0;
   let belowCost = 0;
   let atCost = 0;
+  /** Of atCost, the part that will never be sold. */
+  let shopUseAtCost = 0;
   let atSelling = 0;
   for (const r of rows) {
     const cost = r.costPrice ? toPaise(r.costPrice.toString()) : null;
     const selling = r.sellingPrice ? toPaise(r.sellingPrice.toString()) : null;
     if (cost === null) missingCost++;
+    if (r.shopUseOnly) {
+      const value = (cost ?? 0) * Math.max(0, r.quantity);
+      atCost += value;
+      shopUseAtCost += value;
+      continue;
+    }
     if (selling === null) missingSelling++;
     if (cost !== null && selling !== null && selling < cost) belowCost++;
     const qty = Math.max(0, r.quantity);
@@ -489,7 +514,7 @@ export async function getPricingSummary(): Promise<PricingSummary> {
     belowCost,
     stockAtCost: fromPaise(atCost),
     stockAtSelling: fromPaise(atSelling),
-    potentialProfit: fromPaise(atSelling - atCost),
+    potentialProfit: fromPaise(atSelling - (atCost - shopUseAtCost)),
   };
 }
 
@@ -518,6 +543,10 @@ export async function deleteProduct(id: string, actor: SessionUser) {
   return prisma.$transaction(async (tx) => {
     const existing = await tx.product.findUnique({ where: { id }, include: { category: true } });
     if (!existing) throw new AppError("Product not found.", "NOT_FOUND");
+    // Its shop-use entries hold the cost already counted in past profit, so they must stay.
+    if (await tx.stockMovement.count({ where: { productId: id, type: "SHOP_USE", undoneAt: null } })) {
+      throw new AppError("This product was used in the shop and its cost is counted in your profit. Archive it instead.", "CONFLICT");
+    }
     const movementCount = await tx.stockMovement.count({ where: { productId: id } });
     await tx.stockMovement.deleteMany({ where: { productId: id } });
     await tx.product.delete({ where: { id } });

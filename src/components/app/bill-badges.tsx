@@ -30,6 +30,12 @@ export function BillStatusBadge({ status }: { status: BillStatus }) {
   );
 }
 
+/** Staff screens only; the customer's copy doesn't say it. */
+export function WholesaleBadge({ wholesale }: { wholesale: boolean }) {
+  if (!wholesale) return null;
+  return <span className="inline-flex items-center rounded-full bg-indigo-100 px-2 py-0.5 text-[11px] font-semibold tracking-wide text-indigo-700 uppercase dark:bg-indigo-500/10 dark:text-indigo-300">Wholesale</span>;
+}
+
 /** What the bills list shows for payment: the amount still owed, or how it was paid. */
 export function BillPaymentStatus({
   bill,

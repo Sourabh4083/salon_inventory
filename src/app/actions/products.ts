@@ -123,11 +123,11 @@ export async function lookupProductByCodeAction(code: string): Promise<ActionRes
   }
 }
 
-/** Lightweight search used by quick-action pickers (Add Stock / Record Sale from dashboard). */
-export async function quickSearchProductsAction(query: string): Promise<ActionResult<ProductDTO[]>> {
+/** Lightweight search used by quick-action pickers, and by the bill screen (sellableOnly: no shop-use products). */
+export async function quickSearchProductsAction(query: string, sellableOnly = false): Promise<ActionResult<ProductDTO[]>> {
   try {
     const user = await requirePermission("product.view");
-    const result = await listProducts({ search: query, pageSize: 8 });
+    const result = await listProducts({ search: query, pageSize: 8, sellableOnly: sellableOnly === true });
     return { ok: true, data: productsForViewer(result.items, user.role) };
   } catch (err) {
     return toActionError(err);

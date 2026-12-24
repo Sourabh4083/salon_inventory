@@ -13,7 +13,7 @@ import { PageHeader } from "@/components/app/page-header";
 import { BillReceipt } from "@/components/app/bill-receipt";
 import { BillDetailActions } from "@/components/app/bill-detail-actions";
 import { BillPayments } from "@/components/app/bill-payments";
-import { BillStatusBadge } from "@/components/app/bill-badges";
+import { BillStatusBadge, WholesaleBadge } from "@/components/app/bill-badges";
 import { Button } from "@/components/ui/button";
 
 export const metadata: Metadata = { title: "Bill" };
@@ -47,6 +47,7 @@ export default async function BillDetailPage({ params, searchParams }: { params:
               {formatDateTime(bill.createdAt)} · billed by {bill.createdByName}
               {bill.employeeNames.length ? ` · handled by ${bill.employeeNames.join(", ")}` : ""}
               <BillStatusBadge status={bill.status} />
+              <WholesaleBadge wholesale={bill.wholesale} />
             </span>
           }
         />

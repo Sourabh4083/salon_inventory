@@ -31,8 +31,8 @@ async function loadResult(productId: string, movementId: string): Promise<StockC
  * changes are serialised and every movement records accurate before/after values.
  */
 export async function lockProduct(tx: Prisma.TransactionClient, productId: string) {
-  const rows = await tx.$queryRaw<{ id: string; quantity: number; status: string; name: string; costPrice: string | null }[]>`
-    SELECT id, quantity, status, name, "costPrice"::text AS "costPrice" FROM "Product" WHERE id = ${productId} FOR UPDATE`;
+  const rows = await tx.$queryRaw<{ id: string; quantity: number; status: string; name: string; costPrice: string | null; shopUseOnly: boolean }[]>`
+    SELECT id, quantity, status, name, "costPrice"::text AS "costPrice", "shopUseOnly" FROM "Product" WHERE id = ${productId} FOR UPDATE`;
   const row = rows[0];
   if (!row) throw new AppError("Product not found.", "NOT_FOUND");
   return row;
@@ -98,16 +98,27 @@ export async function recordStockIn(
 }
 
 /**
- * - REDUCE STOCK: stock that left without a bill (salon use, damage, expiry).
+ * - REDUCE STOCK: stock that left without a bill (damage, expiry; shop use is recordShopUse).
  * Writes MovementType.SALE with no billId; billing writes the same type WITH one,
  * which is how the history tells a real sale from a manual reduction.
  * The availability check happens inside the transaction on a locked row, so two
  * simultaneous reductions of the last unit cannot both succeed.
  */
-export async function recordSale(
-  input: { productId: string; quantity: number; note?: string | null },
-  actor: SessionUser,
-): Promise<StockChangeResult> {
+export function recordSale(input: TakeInput, actor: SessionUser): Promise<StockChangeResult> {
+  return takeStock(input, actor, false);
+}
+
+/**
+ * Stock used up in the shop. The cost price of that moment is kept on the movement, so
+ * Money spent for that day doesn't move when the price changes later.
+ */
+export function recordShopUse(input: TakeInput, actor: SessionUser): Promise<StockChangeResult> {
+  return takeStock(input, actor, true);
+}
+
+type TakeInput = { productId: string; quantity: number; note?: string | null };
+
+async function takeStock(input: TakeInput, actor: SessionUser, shopUse: boolean): Promise<StockChangeResult> {
   if (!Number.isInteger(input.quantity) || input.quantity < 1) throw new AppError("Quantity must be at least 1.");
   const movement = await prisma.$transaction(async (tx) => {
     const current = await lockProduct(tx, input.productId);
@@ -115,14 +126,67 @@ export async function recordSale(
     if (current.quantity < input.quantity) throw new InsufficientStockError(current.quantity);
     return applyChange(tx, {
       productId: current.id,
-      type: "SALE",
+      type: shopUse ? "SHOP_USE" : "SALE",
       previousQuantity: current.quantity,
       newQuantity: current.quantity - input.quantity,
-      note: input.note ?? "Stock reduced",
+      unitCost: shopUse ? current.costPrice : null,
+      note: input.note ?? (shopUse ? null : "Stock reduced"),
       actorId: actor.id,
     });
   });
   return loadResult(input.productId, movement.id);
+}
+
+/** Owner only: a "used in shop" entry made by mistake. Stock goes back and its cost no longer counts. */
+export async function undoShopUse(movementId: string, actor: SessionUser): Promise<StockChangeResult> {
+  if (actor.role !== "OWNER") throw new AppError("Only the owner can undo this.", "FORBIDDEN");
+  const { productId, id } = await prisma.$transaction(async (tx) => {
+    const used = await tx.stockMovement.findFirst({ where: { id: movementId, type: "SHOP_USE" }, select: { productId: true, quantityChange: true } });
+    if (!used) throw new AppError("Entry not found.", "NOT_FOUND");
+    const current = await lockProduct(tx, used.productId);
+    // Only one of two taps finds it not yet undone.
+    const { count } = await tx.stockMovement.updateMany({ where: { id: movementId, undoneAt: null }, data: { undoneAt: new Date() } });
+    if (!count) throw new AppError("This was already undone.", "CONFLICT");
+    return applyChange(tx, {
+      productId: current.id,
+      type: "ADJUSTMENT",
+      previousQuantity: current.quantity,
+      newQuantity: current.quantity - used.quantityChange,
+      note: "Used in shop entry undone",
+      actorId: actor.id,
+    });
+  });
+  return loadResult(productId, id);
+}
+
+export type ShopUseReport = {
+  /** Cost of what the shop used, where a cost price was known. */
+  total: string;
+  units: number;
+  uncostedUnits: number;
+  /** Newest first. */
+  items: { id: string; productId: string; name: string; quantity: number; cost: string | null; usedAt: string; usedBy: string; note: string | null }[];
+};
+
+/** Owner: products used in the shop in a period, with what they cost. */
+export async function getShopUse(range: { from: Date; to: Date }): Promise<ShopUseReport> {
+  const rows = await prisma.stockMovement.findMany({
+    where: { type: "SHOP_USE", undoneAt: null, createdAt: { gte: range.from, lte: range.to } },
+    orderBy: { createdAt: "desc" },
+    include: { product: { select: { name: true } }, performedBy: { select: { name: true } } },
+  });
+  let total = 0;
+  let units = 0;
+  let uncostedUnits = 0;
+  const items = rows.map((m) => {
+    const quantity = -m.quantityChange;
+    const cost = m.unitCost ? toPaise(m.unitCost.toString()) * quantity : null;
+    units += quantity;
+    if (cost === null) uncostedUnits += quantity;
+    else total += cost;
+    return { id: m.id, productId: m.productId, name: m.product.name, quantity, cost: cost === null ? null : fromPaise(cost), usedAt: m.createdAt.toISOString(), usedBy: m.performedBy.name, note: m.note };
+  });
+  return { total: fromPaise(total), units, uncostedUnits, items };
 }
 
 /** ADJUST STOCK: set to a physically counted quantity; never silently overwrites. */

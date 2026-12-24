@@ -12,6 +12,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Field } from "@/components/app/field";
+import { cn } from "@/lib/utils";
 import { QuantityStepper } from "@/components/app/quantity-stepper";
 import { StockBadge } from "@/components/app/stock-badge";
 import { useCan } from "@/components/app/role-context";
@@ -69,9 +70,15 @@ function FooterButtons({ pending, disabled, close, icon, label }: { pending: boo
 
 /* ---------------- REDUCE STOCK (no bill) ---------------- */
 
+const REDUCE_REASONS = [
+  { value: "SHOP_USE", label: "Used in shop" },
+  { value: "OTHER", label: "Damaged / expired / other" },
+] as const;
+
 function ReduceStockForm({ product, close, onDone }: FormProps) {
   const id = useId();
   const [qty, setQty] = useState("1");
+  const [reason, setReason] = useState<"SHOP_USE" | "OTHER">("SHOP_USE");
   const [note, setNote] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [pending, start] = useTransition();
@@ -86,9 +93,9 @@ function ReduceStockForm({ product, close, onDone }: FormProps) {
     if (!Number.isFinite(n) || n < 1) return setError("Enter a quantity of at least 1.");
     if (tooMany) return setError(unavailableMsg);
     start(async () => {
-      const res = await saleAction({ productId: product.id, quantity: n, note });
+      const res = await saleAction({ productId: product.id, quantity: n, reason, note });
       if (!res.ok) return setError(res.error);
-      toast.success(`Reduced ${n} × ${product.name}`, {
+      toast.success(`${reason === "SHOP_USE" ? "Used in shop:" : "Reduced"} ${n} × ${product.name}`, {
         description: `Stock is now ${res.data.product.quantity} · ${STOCK_STATUS_LABEL[res.data.product.stockStatus]}`,
       });
       close();
@@ -105,6 +112,22 @@ function ReduceStockForm({ product, close, onDone }: FormProps) {
         </p>
       ) : (
         <>
+          <Field label="Why?" htmlFor={`${id}-reason`}>
+            <div id={`${id}-reason`} role="radiogroup" aria-label="Why" className="grid grid-cols-2 gap-2">
+              {REDUCE_REASONS.map((r) => (
+                <button
+                  key={r.value}
+                  type="button"
+                  role="radio"
+                  aria-checked={reason === r.value}
+                  onClick={() => setReason(r.value)}
+                  className={cn("min-h-11 rounded-xl border px-2 py-1.5 text-sm font-medium transition-colors", reason === r.value ? "border-primary bg-primary/10 text-primary" : "bg-background hover:bg-accent")}
+                >
+                  {r.label}
+                </button>
+              ))}
+            </div>
+          </Field>
           <Field label="Quantity to reduce" htmlFor={`${id}-qty`} error={error ?? undefined} required>
             <QuantityStepper id={`${id}-qty`} value={qty} onChange={(v) => { setQty(v); setError(null); }} min={1} max={product.quantity} autoFocus invalid={tooMany} />
             <p className={`text-xs ${tooMany ? "text-destructive" : "text-muted-foreground"}`}>
@@ -112,7 +135,7 @@ function ReduceStockForm({ product, close, onDone }: FormProps) {
             </p>
           </Field>
           <Field label="Note (optional)" htmlFor={`${id}-note`}>
-            <Input id={`${id}-note`} className="h-10" value={note} onChange={(e) => setNote(e.target.value)} placeholder="e.g. salon use, damaged, expired" maxLength={500} />
+            <Input id={`${id}-note`} className="h-10" value={note} onChange={(e) => setNote(e.target.value)} placeholder={reason === "SHOP_USE" ? "e.g. for hair wash" : "e.g. broken, expired"} maxLength={500} />
           </Field>
         </>
       )}
@@ -130,7 +153,7 @@ export function ReduceStockDialog({ product, open, onOpenChange, onDone }: BaseP
             <PackageMinus className="size-5 text-primary" /> Reduce stock
           </DialogTitle>
           <DialogDescription>
-            Take stock out without a bill — salon use, damage or expiry. For a customer purchase, create a bill instead so the sale is counted.
+            Take stock out without a bill: used in the shop, damaged or expired. For a customer purchase, create a bill instead so the sale is counted.
           </DialogDescription>
         </DialogHeader>
         {product ? <ReduceStockForm key={product.id} product={product} close={() => onOpenChange(false)} onDone={onDone} /> : null}

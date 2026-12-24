@@ -46,7 +46,7 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
 
   const cards = [
     { view: "sales" as const, label: "Sales", value: money(p.sales), sub: `${formatNumber(p.report.billCount)} ${p.report.billCount === 1 ? "bill" : "bills"}`, icon: Receipt, tone: "text-primary bg-primary/10" },
-    { view: "spent" as const, label: "Money spent", value: money(p.spent), sub: "products, expenses, staff", icon: Wallet, tone: "text-amber-700 dark:text-amber-300 bg-amber-100 dark:bg-amber-500/15" },
+    { view: "spent" as const, label: "Money spent", value: money(p.spent), sub: "products, shop use, expenses, staff", icon: Wallet, tone: "text-amber-700 dark:text-amber-300 bg-amber-100 dark:bg-amber-500/15" },
     {
       view: "profit" as const,
       label: profitPositive ? "Profit" : "Loss",

@@ -90,6 +90,8 @@ async function productsSheets(p: Params): Promise<Sheet[]> {
         "Low-stock alert at": x.effectiveThreshold,
         "Cost price": num(x.costPrice),
         "Selling price": num(x.sellingPrice),
+        "Wholesale price": num(x.wholesalePrice),
+        "Only for shop use": x.shopUseOnly ? "Yes" : "No",
         "Stock value (cost)": x.costPrice ? Number(fromPaise(toPaise(x.costPrice) * x.quantity)) : null,
         Location: x.location,
         Status: x.status === "ACTIVE" ? "Active" : "Archived",
@@ -102,7 +104,7 @@ async function productsSheets(p: Params): Promise<Sheet[]> {
 async function billsSheets(p: Params): Promise<Sheet[]> {
   const status = BILL_STATUSES.has(p.status as BillStatus) ? (p.status as BillStatus) : undefined;
   const range = p.range ? resolveRange({ range: p.range, from: p.from, to: p.to }) : null;
-  const bills = await collect((page) => listBills({ search: p.q, status, from: range?.from, to: range?.to, page, pageSize: 100 }));
+  const bills = await collect((page) => listBills({ search: p.q, status, wholesale: p.status === "WHOLESALE", from: range?.from, to: range?.to, page, pageSize: 100 }));
   return [
     {
       name: "Bills",
@@ -110,6 +112,7 @@ async function billsSheets(p: Params): Promise<Sheet[]> {
         "Bill no.": b.billNumber,
         Date: formatDateTime(b.createdAt),
         Status: b.status === "COMPLETED" ? "Completed" : "Cancelled",
+        "Bill type": b.wholesale ? "Wholesale" : "Normal",
         Customer: b.customerName,
         Phone: b.customerPhone,
         Items: b.itemCount,
@@ -166,9 +169,12 @@ async function salesReportSheets(p: Params, actor: SessionUser): Promise<Sheet[]
         { Figure: "Sales", Value: Number(report.revenue) },
         { Figure: "Product sales", Value: Number(report.productRevenue) },
         { Figure: "Service sales", Value: Number(report.serviceRevenue) },
+        { Figure: "Wholesale sales (part of Sales)", Value: Number(report.wholesaleRevenue) },
+        { Figure: "Wholesale bills", Value: report.wholesaleCount },
         { Figure: "Discounts given", Value: Number(report.discount) },
         { Figure: "Units sold", Value: report.unitsSold },
         { Figure: "Product cost", Value: Number(profit.productCost) },
+        { Figure: "Used in shop", Value: Number(profit.shopUse.total) },
         { Figure: "Shop expenses", Value: Number(profit.expenses) },
         { Figure: "Staff pay", Value: Number(profit.staffPay) },
         { Figure: "Money spent", Value: Number(profit.spent) },
@@ -207,6 +213,10 @@ async function salesReportSheets(p: Params, actor: SessionUser): Promise<Sheet[]
     { name: "Payments received", rows: report.byPayment.map((x) => ({ Method: x.method, Payments: x.count, Amount: Number(x.amount) })) },
     { name: "Products sold", rows: report.topProducts.map((x) => ({ Product: x.name, Quantity: x.quantity, Amount: Number(x.amount) })) },
     { name: "Services done", rows: report.topServices.map((x) => ({ Service: x.name, Quantity: x.quantity, Amount: Number(x.amount) })) },
+    {
+      name: "Used in shop",
+      rows: profit.shopUse.items.map((x) => ({ Date: formatDateTime(x.usedAt), Product: x.name, Quantity: x.quantity, Cost: num(x.cost), "Taken by": x.usedBy, Note: x.note })),
+    },
     { name: "Expenses", rows: expenses.map(expenseRow) },
     { name: "Staff pay", rows: profit.staff.map((s) => ({ Employee: s.name, Days: s.days, "Days cut": s.cutDays, Amount: Number(s.amount) })) },
     {

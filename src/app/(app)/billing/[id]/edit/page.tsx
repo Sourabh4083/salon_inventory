@@ -34,7 +34,7 @@ export default async function EditBillPage({ params }: { params: Promise<{ id: s
   const originalQty: Record<string, number> = {};
   for (const i of bill.items) if (i.kind === "PRODUCT" && i.productId) originalQty[i.productId] = (originalQty[i.productId] ?? 0) + i.quantity;
   const stock = new Map(
-    (await prisma.product.findMany({ where: { id: { in: Object.keys(originalQty) } }, select: { id: true, quantity: true } })).map((p) => [p.id, p.quantity]),
+    (await prisma.product.findMany({ where: { id: { in: Object.keys(originalQty) } }, select: { id: true, quantity: true, sellingPrice: true, wholesalePrice: true } })).map((p) => [p.id, p]),
   );
 
   const counter = bill.payments.filter((p) => p.atBilling);
@@ -47,6 +47,7 @@ export default async function EditBillPage({ params }: { params: Promise<{ id: s
   const edit: BillEditInit = {
     billId: bill.id,
     billNumber: bill.billNumber,
+    wholesale: bill.wholesale,
     billedAt: toLocalInput(bill.createdAt),
     customerName: bill.customerName ?? "",
     customerPhone: bill.customerPhone ?? "",
@@ -61,7 +62,16 @@ export default async function EditBillPage({ params }: { params: Promise<{ id: s
     originalQty,
     lines: bill.items.map((i) =>
       i.kind === "PRODUCT" && i.productId
-        ? { kind: "PRODUCT", productId: i.productId, name: i.name, quantity: i.quantity, unitPrice: trimMoney(i.unitPrice), available: (stock.get(i.productId) ?? 0) + originalQty[i.productId] }
+        ? {
+            kind: "PRODUCT",
+            productId: i.productId,
+            name: i.name,
+            quantity: i.quantity,
+            unitPrice: trimMoney(i.unitPrice),
+            available: (stock.get(i.productId)?.quantity ?? 0) + originalQty[i.productId],
+            sellingPrice: stock.get(i.productId)?.sellingPrice?.toString() ?? null,
+            wholesalePrice: stock.get(i.productId)?.wholesalePrice?.toString() ?? null,
+          }
         : { kind: "SERVICE", serviceId: i.serviceId, name: i.name, quantity: i.quantity, unitPrice: trimMoney(i.unitPrice) },
     ),
   };

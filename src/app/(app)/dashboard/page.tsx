@@ -103,7 +103,7 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
         const profitPositive = toPaise(p.profit) >= 0;
         const cards = [
           { view: "sales", label: "Sales", value: p.sales, sub: `${formatNumber(p.report.billCount)} ${p.report.billCount === 1 ? "bill" : "bills"}`, icon: Receipt, tone: "text-primary bg-primary/10" },
-          { view: "spent", label: "Money spent", value: p.spent, sub: "products, expenses, staff", icon: Wallet, tone: "text-amber-700 dark:text-amber-300 bg-amber-100 dark:bg-amber-500/15" },
+          { view: "spent", label: "Money spent", value: p.spent, sub: "products, shop use, expenses, staff", icon: Wallet, tone: "text-amber-700 dark:text-amber-300 bg-amber-100 dark:bg-amber-500/15" },
           {
             view: "profit",
             label: profitPositive ? "Profit" : "Loss",

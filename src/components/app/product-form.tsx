@@ -12,6 +12,7 @@ import { UNITS } from "@/lib/constants";
 import { formatMoney } from "@/lib/format";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { Field } from "@/components/app/field";
 import { NativeSelect } from "@/components/app/native-select";
@@ -23,6 +24,8 @@ type FormValues = {
   name: string;
   categoryId: string;
   sellingPrice: string;
+  wholesalePrice: string;
+  shopUseOnly: boolean;
   costPrice: string;
   sku: string;
   barcode: string;
@@ -68,6 +71,8 @@ export function ProductForm({
       name: product?.name ?? defaultName ?? "",
       categoryId: product?.categoryId ?? categories[0]?.id ?? "",
       sellingPrice: product?.sellingPrice ?? "",
+      wholesalePrice: product?.wholesalePrice ?? "",
+      shopUseOnly: product?.shopUseOnly ?? false,
       costPrice: product?.costPrice ?? "",
       sku: product?.sku ?? "",
       barcode: product?.barcode ?? "",
@@ -81,6 +86,9 @@ export function ProductForm({
   });
   const { register, handleSubmit, control, setValue, formState } = form;
   const startingQuantity = useWatch({ control, name: "startingQuantity" });
+  const shopUseOnly = useWatch({ control, name: "shopUseOnly" });
+  // Anyone adding a product can say it is for the shop; changing it later is the owner's call.
+  const canSetShopUse = isOwner || !editing;
   const errors = { ...serverErrors };
   for (const [k, v] of Object.entries(formState.errors)) if (v?.message) errors[k] = String(v.message);
 
@@ -92,6 +100,8 @@ export function ProductForm({
       categoryId: values.categoryId,
       // Prices are owner-only; the server ignores them for managers anyway.
       sellingPrice: isOwner ? values.sellingPrice : "",
+      wholesalePrice: isOwner ? values.wholesalePrice : "",
+      shopUseOnly: values.shopUseOnly,
       costPrice: isOwner ? values.costPrice : "",
       sku: values.sku,
       barcode: values.barcode,
@@ -141,16 +151,32 @@ export function ProductForm({
               ))}
             </NativeSelect>
           </Field>
+          <div className="flex items-start gap-3 rounded-xl border p-3 sm:col-span-2">
+            <Switch id="shopUseOnly" className="mt-0.5" checked={shopUseOnly} disabled={!canSetShopUse} onCheckedChange={(v) => setValue("shopUseOnly", v)} />
+            <label htmlFor="shopUseOnly" className="text-sm">
+              <span className="font-medium">Only for shop use (not sold)</span>
+              <span className="block text-xs text-muted-foreground">
+                Not offered on bills.{isOwner ? " Its cost counts in Money spent when you use it (Reduce stock), so don't also type it under Expenses." : ""}
+              </span>
+            </label>
+          </div>
           {isOwner ? (
             <>
+              {shopUseOnly ? null : (
+              <>
               <Field label={`Selling price (${currencySymbol})`} htmlFor="sellingPrice" error={errors.sellingPrice}>
                 <Input id="sellingPrice" className="h-11 text-base" inputMode="decimal" placeholder="e.g. 600" {...register("sellingPrice")} aria-invalid={Boolean(errors.sellingPrice)} />
               </Field>
+              <Field label={`Wholesale price (${currencySymbol})`} htmlFor="wholesalePrice" error={errors.wholesalePrice} hint="Optional. Filled in on a wholesale bill.">
+                <Input id="wholesalePrice" className="h-11 text-base" inputMode="decimal" placeholder="e.g. 520" {...register("wholesalePrice")} aria-invalid={Boolean(errors.wholesalePrice)} />
+              </Field>
+              </>
+              )}
               <Field label={`Cost price (${currencySymbol})`} htmlFor="costPrice" error={errors.costPrice} hint="Only the owner can see and change cost price.">
                 <Input id="costPrice" className="h-11 text-base" inputMode="decimal" placeholder="e.g. 450" {...register("costPrice")} aria-invalid={Boolean(errors.costPrice)} />
               </Field>
             </>
-          ) : (
+          ) : shopUseOnly ? null : (
             <Field label={`Selling price (${currencySymbol})`} hint="Prices are set by the owner.">
               <p className="flex h-11 items-center rounded-lg border border-dashed bg-muted/40 px-3 text-base font-medium tabular-nums">
                 {editing ? formatMoney(product?.sellingPrice, currencySymbol) : "Set by owner after saving"}

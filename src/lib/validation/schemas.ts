@@ -57,7 +57,10 @@ export const productCreateSchema = z.object({
   name: trimmed(120).min(1, "Product name is required."),
   categoryId: z.string().min(1, "Select a category."),
   sellingPrice: moneyInput,
+  wholesalePrice: moneyInput,
   costPrice: moneyInput,
+  /** Only used in the shop, never sold on a bill. */
+  shopUseOnly: z.boolean().default(false),
   sku: optionalText(60).transform((v) => (v ? v.toUpperCase() : v)),
   barcode: optionalText(80),
   startingQuantity: quantityInput,
@@ -79,6 +82,7 @@ export type ProductUpdateInput = z.input<typeof productUpdateSchema>;
 export const productPricesSchema = z.object({
   costPrice: moneyInput,
   sellingPrice: moneyInput,
+  wholesalePrice: moneyInput,
 });
 export type ProductPricesInput = z.input<typeof productPricesSchema>;
 
@@ -92,6 +96,8 @@ export const stockInSchema = z.object({
 export const saleSchema = z.object({
   productId: z.string().min(1),
   quantity: positiveQuantityInput,
+  /** SHOP_USE counts the cost in Money spent; OTHER (damage, expiry) only changes stock. */
+  reason: z.enum(["SHOP_USE", "OTHER"]).default("OTHER"),
   note: optionalText(500),
 });
 
@@ -191,6 +197,8 @@ const employeeIdsInput = z
   .transform((ids) => [...new Set(ids)]);
 
 const billBase = z.object({
+  /** Sold at wholesale prices. */
+  wholesale: z.boolean().default(false),
   items: z.array(billItemSchema).min(1, "Add at least one item to the bill."),
   customerName: optionalText(120),
   customerPhone: optionalPhone,
@@ -260,6 +268,7 @@ const openBillItemSchema = z.discriminatedUnion("kind", [
 export const openBillSchema = z.object({
   /** Given when adding to a bill that is already open. */
   id: z.string().min(1).optional(),
+  wholesale: z.boolean().default(false),
   employeeIds: employeeIdsInput.refine((ids) => ids.length > 0, "Choose the employee handling this customer."),
   customerName: optionalText(120),
   customerPhone: optionalPhone,
