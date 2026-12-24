@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { ArrowRight, Ban, Banknote, HandCoins, Landmark, Package, Scissors, Truck, Users, Wallet } from "lucide-react";
+import { ArrowRight, Ban, Banknote, Boxes, HandCoins, Landmark, Package, Scissors, Store, Truck, Users, Wallet } from "lucide-react";
 import type { ProfitReport } from "@/lib/services/profit";
 import type { AccountMovement, Balances, MoneyEntry, MoneyMovement, OwnerWithdrawals } from "@/lib/services/cashbook";
 import { MoneyBalanceForm } from "@/components/app/money-balance-form";
@@ -10,6 +10,7 @@ import type { PurchaseReport } from "@/lib/services/orders";
 import { formatDate, formatDateTime, formatMoney, formatNumber } from "@/lib/format";
 import { fromPaise, toPaise } from "@/lib/money";
 import { PAYMENT_LABEL } from "@/components/app/bill-badges";
+import { UndoShopUse } from "@/components/app/undo-shop-use";
 import { cn } from "@/lib/utils";
 
 /** The details behind each of the three figures on the owner's report. */
@@ -48,7 +49,7 @@ export function SalesView({ p, sym, billsHref }: { p: ProfitReport; sym: string;
 
   return (
     <div className="space-y-6">
-      <div className="grid grid-cols-2 gap-3">
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-3">
         <div className="rounded-2xl border bg-card p-4 shadow-xs sm:p-5">
           <p className="flex items-center gap-2 text-sm text-muted-foreground">
             <Scissors className="size-4" /> Services
@@ -61,6 +62,12 @@ export function SalesView({ p, sym, billsHref }: { p: ProfitReport; sym: string;
           </p>
           <p className="mt-1 text-2xl font-semibold tabular-nums">{money(report.productRevenue)}</p>
         </div>
+        <Link href={`${billsHref}${billsHref.includes("?") ? "&" : "?"}status=WHOLESALE`} className="col-span-2 rounded-2xl border bg-card p-4 shadow-xs transition-shadow hover:shadow-md sm:p-5 lg:col-span-1">
+          <p className="flex items-center gap-2 text-sm text-muted-foreground">
+            <Boxes className="size-4" /> Wholesale · {formatNumber(report.wholesaleCount)} {report.wholesaleCount === 1 ? "bill" : "bills"} (part of Sales)
+          </p>
+          <p className="mt-1 text-2xl font-semibold tabular-nums">{money(report.wholesaleRevenue)}</p>
+        </Link>
       </div>
 
       <div className="grid grid-cols-1 gap-6 xl:grid-cols-3">
@@ -184,7 +191,7 @@ export function SpentView({ p, sym, expenses, purchases, expensesHref }: { p: Pr
 
   return (
     <div className="space-y-6">
-      <div className="grid grid-cols-1 gap-6 xl:grid-cols-3">
+      <div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
         <Panel title="Product cost" icon={Package} total={money(p.productCost)} note="What the products you sold cost you to buy.">
           {report.soldProducts.length === 0 ? (
             <Empty>No products sold in this period.</Empty>
@@ -204,6 +211,36 @@ export function SpentView({ p, sym, expenses, purchases, expensesHref }: { p: Pr
               {formatNumber(report.uncostedUnitsSold)} {report.uncostedUnitsSold === 1 ? "unit was" : "units were"} sold without a cost price, so profit looks higher than it is.
             </Warning>
           ) : null}
+        </Panel>
+
+        <Panel title="Used in shop" icon={Store} total={money(p.shopUse.total)} note="What products cost you that were used in the shop, not sold.">
+          {p.shopUse.items.length === 0 ? (
+            <Empty>Nothing used in the shop in this period.</Empty>
+          ) : (
+            <ul className="mt-4 divide-y text-sm">
+              {p.shopUse.items.map((x) => (
+                <li key={x.id} className="flex items-center gap-3 py-2.5">
+                  <span className="min-w-0 flex-1">
+                    <Link href={`/inventory/${x.productId}`} className="block truncate font-medium hover:underline">
+                      {x.name}
+                    </Link>
+                    <span className="block truncate text-xs text-muted-foreground">
+                      {formatDate(x.usedAt)} · {x.usedBy}
+                      {x.note ? ` · ${x.note}` : ""}
+                    </span>
+                  </span>
+                  <span className="text-xs text-muted-foreground tabular-nums">× {formatNumber(x.quantity)}</span>
+                  <UndoShopUse movementId={x.id} label={`${x.quantity} × ${x.name}`} />
+                  <span className="w-24 text-right font-medium tabular-nums">{x.cost === null ? "No cost" : money(x.cost)}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+          {p.shopUse.uncostedUnits > 0 ? (
+          <Warning>
+            {formatNumber(p.shopUse.uncostedUnits)} {p.shopUse.uncostedUnits === 1 ? "unit was" : "units were"} used in the shop without a cost price, so profit looks higher than it is.
+          </Warning>
+        ) : null}
         </Panel>
 
         <Panel title="Shop expenses" icon={Wallet} total={money(p.expenses)} note="Day-to-day spending noted on the Expenses page.">
@@ -256,7 +293,7 @@ export function SpentView({ p, sym, expenses, purchases, expensesHref }: { p: Pr
         </Panel>
       </div>
 
-      <Panel title="Stock bought" icon={Truck} total={money(purchases.total)} note="Not counted in profit — this stock is on your shelf until it is sold. Counted on the day it was paid for (when ordered), at the order's cost price. Money back for products that never came is taken off on the day the order was closed.">
+      <Panel title="Stock bought" icon={Truck} total={money(purchases.total)} note="Not counted in profit — this stock is on your shelf until it is sold or used. Counted on the day it was paid for (when ordered), at the order's cost price. Money back for products that never came is taken off on the day the order was closed.">
         {purchases.orders.length === 0 ? (
           <Empty>No order deliveries in this period.</Empty>
         ) : (
@@ -476,6 +513,7 @@ export function ProfitView({ p, sym, spentHref }: { p: ProfitReport; sym: string
   const profit = toPaise(p.profit);
   const costs = [
     { label: "Product cost", short: "products", value: p.productCost, bar: "bg-sky-500" },
+    { label: "Used in shop", short: "used in shop", value: p.shopUse.total, bar: "bg-pink-500" },
     { label: "Shop expenses", short: "expenses", value: p.expenses, bar: "bg-amber-500" },
     { label: "Staff pay", short: "staff", value: p.staffPay, bar: "bg-violet-500" },
   ];
@@ -508,6 +546,11 @@ export function ProfitView({ p, sym, spentHref }: { p: ProfitReport; sym: string
         {p.report.uncostedUnitsSold > 0 ? (
           <Warning>
             {formatNumber(p.report.uncostedUnitsSold)} {p.report.uncostedUnitsSold === 1 ? "unit was" : "units were"} sold without a cost price, so profit looks higher than it is.
+          </Warning>
+        ) : null}
+        {p.shopUse.uncostedUnits > 0 ? (
+          <Warning>
+            {formatNumber(p.shopUse.uncostedUnits)} {p.shopUse.uncostedUnits === 1 ? "unit was" : "units were"} used in the shop without a cost price, so profit looks higher than it is.
           </Warning>
         ) : null}
         {p.staffWithoutSalary > 0 ? (

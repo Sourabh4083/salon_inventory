@@ -11,7 +11,7 @@ import { resolveRange } from "@/lib/dates";
 import { formatMoney, formatRelative } from "@/lib/format";
 import { PageHeader } from "@/components/app/page-header";
 import { BillFilters } from "@/components/app/bill-filters";
-import { BillPaymentStatus, BillStatusBadge } from "@/components/app/bill-badges";
+import { BillPaymentStatus, BillStatusBadge, WholesaleBadge } from "@/components/app/bill-badges";
 import { Pagination } from "@/components/app/pagination";
 import { DownloadExcelButton } from "@/components/app/download-excel-button";
 import { can } from "@/lib/permissions";
@@ -26,16 +26,17 @@ export default async function BillsPage({ searchParams }: { searchParams: Promis
   const user = await requirePermissionPage("bill.view");
   const params = await searchParams;
   const unpaid = params.status === "UNPAID";
+  const wholesale = params.status === "WHOLESALE";
   const status = STATUSES.has(params.status as BillStatus) ? (params.status as BillStatus) : undefined;
   const range = params.range ? resolveRange({ range: params.range }) : null;
   const [settings, result, outstanding, openBills] = await Promise.all([
     getSettings(),
-    listBills({ search: params.q, status, unpaid, from: range?.from, to: range?.to, ...parsePaging(params) }),
+    listBills({ search: params.q, status, unpaid, wholesale, from: range?.from, to: range?.to, ...parsePaging(params) }),
     getOutstanding(),
     can(user.role, "bill.create") ? listOpenBills() : [],
   ]);
   const sym = settings.currencySymbol;
-  const filtered = Boolean(params.q || status || unpaid || range);
+  const filtered = Boolean(params.q || status || unpaid || wholesale || range);
 
   return (
     <div className="space-y-5">
@@ -61,7 +62,9 @@ export default async function BillsPage({ searchParams }: { searchParams: Promis
               <li key={o.id}>
                 <Link href={`/billing/new?open=${o.id}`} className="flex items-start gap-3 rounded-2xl border border-primary/30 bg-primary/5 p-4 shadow-xs transition-shadow hover:shadow-md">
                   <div className="min-w-0 flex-1">
-                    <p className="truncate font-medium">{o.employeeNames.join(", ")}</p>
+                    <p className="flex items-center gap-2 font-medium">
+                      <span className="truncate">{o.employeeNames.join(", ")}</span> <WholesaleBadge wholesale={o.wholesale} />
+                    </p>
                     <p className="mt-0.5 truncate text-xs text-muted-foreground">
                       {o.customerName ? `${o.customerName} · ` : ""}
                       {o.itemCount} {o.itemCount === 1 ? "item" : "items"} · opened {formatRelative(o.createdAt)}
@@ -116,7 +119,7 @@ export default async function BillsPage({ searchParams }: { searchParams: Promis
                 <Link href={`/billing/${b.id}`} className="flex items-center gap-3 rounded-2xl border bg-card p-4 shadow-xs transition-shadow hover:shadow-md">
                   <div className="min-w-0 flex-1">
                     <p className="flex items-center gap-2 font-medium">
-                      {b.billNumber} <BillStatusBadge status={b.status} />
+                      {b.billNumber} <BillStatusBadge status={b.status} /> <WholesaleBadge wholesale={b.wholesale} />
                     </p>
                     <p className="mt-0.5 truncate text-xs text-muted-foreground">
                       {b.customerName ?? "Walk-in customer"} · {b.itemCount} {b.itemCount === 1 ? "item" : "items"} · {formatRelative(b.createdAt)}
@@ -151,7 +154,7 @@ export default async function BillsPage({ searchParams }: { searchParams: Promis
                   <tr key={b.id} className="transition-colors hover:bg-accent/40">
                     <td className="px-4 py-3">
                       <Link href={`/billing/${b.id}`} className="flex items-center gap-2 font-medium hover:underline">
-                        {b.billNumber} <BillStatusBadge status={b.status} />
+                        {b.billNumber} <BillStatusBadge status={b.status} /> <WholesaleBadge wholesale={b.wholesale} />
                       </Link>
                     </td>
                     <td className="px-4 py-3">

@@ -17,11 +17,12 @@ import type { SessionUser } from "@/lib/auth/session";
  * the servicing visit and the next one is due 25 days after it. Once the replacement date (9 months
  * after buying) comes, it turns into REPLACE (see rollOverDueReplacements in enquiries.ts).
  * Buying a new one starts over. Everything runs inside the bill's transaction.
+ * Wholesale bills are left out: that buyer sells the products on.
  * The rows are Enquiry rows (kind SERVICE / REPLACE); the Calls page shows only leads.
  */
 
 type Tx = Prisma.TransactionClient;
-export type ReminderBill = { id: string; billNumber: string; customerName: string | null; customerPhone: string | null; createdAt: Date };
+export type ReminderBill = { id: string; billNumber: string; customerName: string | null; customerPhone: string | null; createdAt: Date; wholesale: boolean };
 type Line = { productId?: string | null; name: string };
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -110,7 +111,7 @@ async function countAsServiceVisit(tx: Tx, bill: ReminderBill, key: string, acto
 /** After a new bill is saved: start reminders for a product that needs servicing, or count the visit as servicing. */
 export async function updateServiceReminders(tx: Tx, bill: ReminderBill, lines: Line[], actorId: string): Promise<void> {
   const key = phoneKey(bill.customerPhone);
-  if (!key) return;
+  if (!key || bill.wholesale) return;
   const products = await productsNeedingService(tx, lines);
   if (products.length) await startReminders(tx, bill, key, products, actorId);
   else await countAsServiceVisit(tx, bill, key, actorId);
@@ -168,12 +169,13 @@ export async function addPastBuyers(tx: Tx, actorId: string, now = new Date()): 
   const bills = await tx.bill.findMany({
     where: {
       status: "COMPLETED",
+      wholesale: false,
       customerPhoneKey: { not: null },
       createdAt: { gte: since },
       items: { some: { product: { category: { needsService: true } } } },
     },
     orderBy: { createdAt: "desc" },
-    select: { id: true, billNumber: true, customerName: true, customerPhone: true, customerPhoneKey: true, createdAt: true, items: { select: { productId: true, name: true }, orderBy: { sortOrder: "asc" } } },
+    select: { id: true, billNumber: true, customerName: true, customerPhone: true, customerPhoneKey: true, createdAt: true, wholesale: true, items: { select: { productId: true, name: true }, orderBy: { sortOrder: "asc" } } },
   });
   const latest = new Map<string, (typeof bills)[number]>();
   for (const b of bills) if (!latest.has(b.customerPhoneKey!)) latest.set(b.customerPhoneKey!, b);
@@ -190,7 +192,7 @@ export async function addPastBuyers(tx: Tx, actorId: string, now = new Date()): 
 
     const replaceOn = replaceDueOn(bill.createdAt);
     const lastVisit = await tx.bill.findFirst({
-      where: { status: "COMPLETED", customerPhoneKey: key, createdAt: { gte: addDaysInZone(bill.createdAt, SERVICE_MIN_GAP_DAYS), lte: now } },
+      where: { status: "COMPLETED", wholesale: false, customerPhoneKey: key, createdAt: { gte: addDaysInZone(bill.createdAt, SERVICE_MIN_GAP_DAYS), lte: now } },
       orderBy: { createdAt: "desc" },
       select: { createdAt: true },
     });
@@ -275,7 +277,7 @@ export async function removeRemindersForBill(tx: Tx, bill: { id: string; billNum
 
 /**
  * After the owner edits a bill. Keeps its reminders in step with the bill:
- * - products needing service or the phone removed → its open reminders go;
+ * - products needing service or the phone removed, or now a wholesale bill → its open reminders go;
  * - such products added to a bill that had none → reminders start from the bill's date
  *   (unless the number already bought one later, which then drives the reminders);
  * - still such a bill → open reminders follow the new phone, products and date. A date
@@ -284,7 +286,7 @@ export async function removeRemindersForBill(tx: Tx, bill: { id: string; billNum
 export async function syncRemindersForEditedBill(tx: Tx, bill: ReminderBill, previousDate: Date, lines: Line[], actorId: string): Promise<void> {
   const key = phoneKey(bill.customerPhone);
   const products = await productsNeedingService(tx, lines);
-  if (!key || !products.length) {
+  if (!key || !products.length || bill.wholesale) {
     await removeRemindersForBill(tx, bill, actorId);
     return;
   }

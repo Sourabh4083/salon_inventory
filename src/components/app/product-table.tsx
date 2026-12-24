@@ -58,7 +58,7 @@ export function ProductTable({
                 <TableCell className="font-mono text-xs text-muted-foreground">{p.sku ?? "—"}</TableCell>
                 <TableCell className="font-mono text-xs text-muted-foreground">{p.barcode ?? "—"}</TableCell>
                 <TableCell className="text-sm">{p.categoryName}</TableCell>
-                <TableCell className="text-right tabular-nums">{formatMoney(p.sellingPrice, currencySymbol)}</TableCell>
+                <TableCell className="text-right tabular-nums">{p.shopUseOnly ? <span className="text-xs text-muted-foreground">Shop use only</span> : formatMoney(p.sellingPrice, currencySymbol)}</TableCell>
                 <TableCell className="text-right text-base font-semibold tabular-nums">{p.quantity}</TableCell>
                 <TableCell>
                   <StockBadge status={p.stockStatus} />

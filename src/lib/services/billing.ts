@@ -35,6 +35,8 @@ export type BillDTO = {
   id: string;
   billNumber: string;
   status: BillStatus;
+  /** Sold at wholesale prices. */
+  wholesale: boolean;
   customerName: string | null;
   customerPhone: string | null;
   subtotal: string;
@@ -91,6 +93,7 @@ function toBillDTO(b: BillRow): BillDTO {
     id: b.id,
     billNumber: b.billNumber,
     status: b.status,
+    wholesale: b.wholesale,
     customerName: b.customerName,
     customerPhone: b.customerPhone,
     subtotal: b.subtotal.toFixed(2),
@@ -220,6 +223,7 @@ export async function createBill(data: BillCreateData, actor: SessionUser): Prom
       for (const id of productIds) {
         const locked = await lockProduct(tx, id);
         if (locked.status !== "ACTIVE") throw new AppError(`"${locked.name}" is archived and cannot be sold.`);
+        if (locked.shopUseOnly) throw new AppError(`"${locked.name}" is only for shop use and cannot be sold.`);
         const need = productQty.get(id)!;
         if (locked.quantity < need) {
           throw new AppError(
@@ -280,6 +284,7 @@ export async function createBill(data: BillCreateData, actor: SessionUser): Prom
       const bill = await tx.bill.create({
         data: {
           requestKey,
+          wholesale: data.wholesale,
           billNumber: await nextBillNumber(tx),
           customerName: data.customerName,
           customerPhone: data.customerPhone,
@@ -322,7 +327,7 @@ export async function createBill(data: BillCreateData, actor: SessionUser): Prom
         action: "BILL_CREATED",
         entityType: "Bill",
         entityId: bill.id,
-        summary: `Created ${bill.billNumber} for ${fromPaise(total)} (${items.length} line${items.length === 1 ? "" : "s"}, ${
+        summary: `Created ${bill.billNumber} for ${fromPaise(total)} (${data.wholesale ? "wholesale, " : ""}${items.length} line${items.length === 1 ? "" : "s"}, ${
           paid === total && parts.length ? partsLabel(parts) : `pay later, ${fromPaise(total - paid)} due`
         })`,
         actorId: actor.id,
@@ -431,6 +436,8 @@ export type ListBillsParams = {
   status?: BillStatus;
   /** Only bills that still owe money, oldest first. */
   unpaid?: boolean;
+  /** Only wholesale bills. */
+  wholesale?: boolean;
   from?: Date;
   to?: Date;
   page?: number;
@@ -444,6 +451,7 @@ export async function listBills(params: ListBillsParams = {}) {
   const pageSize = Math.min(100, Math.max(1, params.pageSize ?? PAGE_SIZE));
   const where: Prisma.BillWhereInput = params.unpaid ? { ...UNPAID } : {};
   if (params.status && !params.unpaid) where.status = params.status;
+  if (params.wholesale) where.wholesale = true;
   if (params.from || params.to) where.createdAt = { gte: params.from, lte: params.to };
   const search = params.search?.trim();
   if (search) {
@@ -638,6 +646,7 @@ export async function updateBill(data: BillUpdateData, actor: SessionUser): Prom
       if (!p) continue;
       const delta = (newQty.get(id) ?? 0) - (oldQty.get(id) ?? 0); // + means more sold
       if (delta > 0 && p.status !== "ACTIVE") throw new AppError(`"${p.name}" is archived and cannot be sold.`);
+      if (delta > 0 && p.shopUseOnly) throw new AppError(`"${p.name}" is only for shop use and cannot be sold.`);
       if (delta > p.quantity) {
         throw new AppError(
           p.quantity === 0 ? `"${p.name}" is out of stock.` : `Only ${p.quantity} more of "${p.name}" available, but the bill needs ${delta} more.`,
@@ -729,6 +738,7 @@ export async function updateBill(data: BillUpdateData, actor: SessionUser): Prom
     await tx.bill.update({
       where: { id: bill.id },
       data: {
+        wholesale: data.wholesale,
         customerName: data.customerName,
         customerPhone: data.customerPhone,
         customerPhoneKey: phoneKey(data.customerPhone),
@@ -748,7 +758,7 @@ export async function updateBill(data: BillUpdateData, actor: SessionUser): Prom
 
     await syncRemindersForEditedBill(
       tx,
-      { id: bill.id, billNumber: bill.billNumber, customerName: data.customerName, customerPhone: data.customerPhone, createdAt: data.billedAt },
+      { id: bill.id, billNumber: bill.billNumber, customerName: data.customerName, customerPhone: data.customerPhone, createdAt: data.billedAt, wholesale: data.wholesale },
       bill.createdAt,
       items,
       actor.id,
@@ -760,10 +770,11 @@ export async function updateBill(data: BillUpdateData, actor: SessionUser): Prom
       action: "BILL_EDITED",
       entityType: "Bill",
       entityId: bill.id,
-      summary: `Edited ${bill.billNumber}: total ${bill.total.toFixed(2)} → ${fromPaise(total)}${dateMoved ? " (date changed)" : ""}`,
+      summary: `Edited ${bill.billNumber}: total ${bill.total.toFixed(2)} → ${fromPaise(total)}${dateMoved ? " (date changed)" : ""}${bill.wholesale !== data.wholesale ? ` (now ${data.wholesale ? "wholesale" : "normal"})` : ""}`,
       metadata: {
         before: {
           createdAt: bill.createdAt.toISOString(),
+          wholesale: bill.wholesale,
           customerName: bill.customerName,
           customerPhone: bill.customerPhone,
           subtotal: bill.subtotal.toFixed(2),
@@ -853,6 +864,9 @@ export type SalesReport = {
   discount: string;
   productRevenue: string;
   serviceRevenue: string;
+  /** Totals of the wholesale bills, which are part of `revenue`. */
+  wholesaleRevenue: string;
+  wholesaleCount: number;
   /** Cost of products sold, where a cost price was known at the time of sale. */
   cost: string;
   grossProfit: string;
@@ -874,8 +888,9 @@ export type SalesReport = {
 export async function getSalesReport(range: { from: Date; to: Date }): Promise<SalesReport> {
   const where: Prisma.BillWhereInput = { status: "COMPLETED", createdAt: { gte: range.from, lte: range.to } };
 
-  const [agg, cancelledCount, unpaid, byPaymentRows, itemRows, dayRows] = await Promise.all([
+  const [agg, wholesale, cancelledCount, unpaid, byPaymentRows, itemRows, dayRows] = await Promise.all([
     prisma.bill.aggregate({ where, _count: { _all: true }, _sum: { total: true, discount: true } }),
+    prisma.bill.aggregate({ where: { ...where, wholesale: true }, _count: { _all: true }, _sum: { total: true } }),
     prisma.bill.count({ where: { status: "CANCELLED", createdAt: { gte: range.from, lte: range.to } } }),
     prisma.bill.aggregate({ where: { ...where, balanceDue: { gt: 0 } }, _count: { _all: true }, _sum: { balanceDue: true } }),
     prisma.billPayment.groupBy({
@@ -949,6 +964,8 @@ export async function getSalesReport(range: { from: Date; to: Date }): Promise<S
     discount: fromPaise(discount),
     productRevenue: fromPaise(productRevenue),
     serviceRevenue: fromPaise(serviceRevenue),
+    wholesaleRevenue: fromPaise(toPaise(wholesale._sum.total?.toString() ?? "0")),
+    wholesaleCount: wholesale._count._all,
     cost: fromPaise(cost),
     grossProfit: fromPaise(grossProfit),
     unitsSold,

@@ -55,7 +55,7 @@ export default async function PricingPage({ searchParams }: { searchParams: Prom
     <div className="space-y-5">
       <PageHeader
         title="Prices & Margins"
-        description="Cost price, selling price and profit for every product. Only the owner can see this page."
+        description="Cost, selling and wholesale price and profit for every product. Only the owner can see this page."
       />
 
       <section aria-label="Pricing summary" className="grid grid-cols-2 gap-3 lg:grid-cols-4">

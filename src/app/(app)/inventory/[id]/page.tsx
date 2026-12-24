@@ -44,7 +44,8 @@ export default async function ProductDetailPage({
   ]);
   if (!found) notFound();
   const product = productForViewer(found, user.role);
-  const margin = showCost ? computeMargin(product.costPrice, product.sellingPrice) : null;
+  const wholesaleBelowCost = showCost && !product.shopUseOnly && Number(computeMargin(product.costPrice, product.wholesalePrice).profit ?? 0) < 0;
+  const margin = showCost && !product.shopUseOnly ? computeMargin(product.costPrice, product.sellingPrice) : null;
 
   const facts: { label: string; value: React.ReactNode }[] = [
     { label: "Product no.", value: <span className="font-mono">{product.productNumber}</span> },
@@ -53,6 +54,19 @@ export default async function ProductDetailPage({
     { label: "Category", value: product.categoryName },
     { label: "Unit", value: UNIT_LABEL[product.unit] },
     { label: "Location", value: product.location ?? "—" },
+    ...(product.shopUseOnly
+      ? []
+      : [
+          {
+            label: "Wholesale price",
+            value: (
+              <span className={wholesaleBelowCost ? "text-destructive" : undefined}>
+                {formatMoney(product.wholesalePrice, settings.currencySymbol)}
+                {wholesaleBelowCost ? " (below cost)" : ""}
+              </span>
+            ),
+          },
+        ]),
     ...(showCost
       ? [
           { label: "Cost price", value: formatMoney(product.costPrice, settings.currencySymbol) },
@@ -112,7 +126,11 @@ export default async function ProductDetailPage({
               </div>
               <div className="rounded-xl bg-muted/50 p-4">
                 <p className="text-xs text-muted-foreground">Selling price</p>
-                <p className="mt-1 text-3xl font-semibold tabular-nums">{formatMoney(product.sellingPrice, settings.currencySymbol)}</p>
+                {product.shopUseOnly ? (
+                  <p className="mt-1 text-lg font-semibold">Shop use only</p>
+                ) : (
+                  <p className="mt-1 text-3xl font-semibold tabular-nums">{formatMoney(product.sellingPrice, settings.currencySymbol)}</p>
+                )}
               </div>
               <div className="col-span-2 rounded-xl bg-muted/50 p-4 sm:col-span-1">
                 <p className="text-xs text-muted-foreground">Last updated</p>

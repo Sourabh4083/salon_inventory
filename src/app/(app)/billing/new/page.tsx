@@ -26,6 +26,7 @@ export default async function NewBillPage({ searchParams }: { searchParams: Prom
   const open: OpenBillInit | undefined = openBill
     ? {
         id: openBill.id,
+        wholesale: openBill.wholesale,
         employeeIds: openBill.employeeIds,
         customerName: openBill.customerName ?? "",
         customerPhone: openBill.customerPhone ?? "",

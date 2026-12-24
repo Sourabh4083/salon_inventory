@@ -38,7 +38,7 @@ export function ProductCard({
 
       <div className="mt-3 flex items-end justify-between gap-3">
         <div>
-          <p className="text-lg font-semibold">{formatMoney(product.sellingPrice, currencySymbol)}</p>
+          <p className="text-lg font-semibold">{product.shopUseOnly ? "Shop use only" : formatMoney(product.sellingPrice, currencySymbol)}</p>
           <p className="text-xs text-muted-foreground">Updated {formatRelative(product.updatedAt)}</p>
         </div>
         <div className="text-right">

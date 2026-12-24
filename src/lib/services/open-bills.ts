@@ -19,10 +19,14 @@ export type OpenBillLine = {
   unitPrice: string;
   /** Products only: units in stock right now. */
   available?: number;
+  /** Products only: today's saved prices, so switching to wholesale can fill them in. */
+  sellingPrice?: string | null;
+  wholesalePrice?: string | null;
 };
 
 export type OpenBillDTO = {
   id: string;
+  wholesale: boolean;
   employeeIds: string[];
   employeeNames: string[];
   customerName: string | null;
@@ -45,6 +49,7 @@ function toOpenBillDTO(b: OpenBillRow, lines = b.lines as unknown as OpenBillLin
   const subtotal = lines.reduce((sum, l) => sum + toPaise(l.unitPrice) * l.quantity, 0);
   return {
     id: b.id,
+    wholesale: b.wholesale,
     employeeIds: b.employees.map((e) => e.id),
     employeeNames: b.employees.map((e) => e.name),
     customerName: b.customerName,
@@ -73,19 +78,19 @@ export async function listOpenBills(): Promise<OpenBillDTO[]> {
   return rows.map((r) => toOpenBillDTO(r));
 }
 
-/** For the composer: lines carry current stock, and products deleted or archived since are dropped. */
+/** For the composer: lines carry current stock, and products deleted, archived or made shop-use only since are dropped. */
 export async function getOpenBill(id: string): Promise<OpenBillDTO | null> {
   const row = await prisma.openBill.findUnique({ where: { id }, include: openBillInclude });
   if (!row) return null;
   const stored = row.lines as unknown as OpenBillLine[];
   const productIds = stored.flatMap((l) => (l.kind === "PRODUCT" && l.productId ? [l.productId] : []));
   const products = new Map(
-    (await prisma.product.findMany({ where: { id: { in: productIds }, status: "ACTIVE" }, select: { id: true, name: true, quantity: true } })).map((p) => [p.id, p]),
+    (await prisma.product.findMany({ where: { id: { in: productIds }, status: "ACTIVE", shopUseOnly: false }, select: { id: true, name: true, quantity: true, sellingPrice: true, wholesalePrice: true } })).map((p) => [p.id, p]),
   );
   const lines = stored.flatMap((l): OpenBillLine[] => {
     if (l.kind !== "PRODUCT") return [l];
     const p = l.productId ? products.get(l.productId) : undefined;
-    return p ? [{ ...l, name: p.name, available: p.quantity }] : [];
+    return p ? [{ ...l, name: p.name, available: p.quantity, sellingPrice: p.sellingPrice?.toString() ?? null, wholesalePrice: p.wholesalePrice?.toString() ?? null }] : [];
   });
   return toOpenBillDTO(row, lines);
 }
@@ -121,6 +126,7 @@ export async function saveOpenBill(data: OpenBillData, actor: SessionUser): Prom
 
   const employees = data.employeeIds.map((id) => ({ id }));
   const fields = {
+    wholesale: data.wholesale,
     customerName: data.customerName,
     customerPhone: data.customerPhone,
     discount: data.discount,

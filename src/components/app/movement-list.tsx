@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { ArrowDownToLine, ClipboardCheck, PackageMinus, PackagePlus, PencilLine, ShoppingBag, Undo2 } from "lucide-react";
+import { ArrowDownToLine, ClipboardCheck, PackageMinus, PackagePlus, PencilLine, ShoppingBag, Store, Undo2 } from "lucide-react";
 import type { MovementDTO } from "@/lib/services/products";
 import type { MovementType } from "@/generated/prisma/enums";
 import { movementLabel } from "@/lib/constants";
@@ -21,6 +21,7 @@ const ICON: Record<IconKey, React.ComponentType<{ className?: string }>> = {
   ADJUSTMENT: ClipboardCheck,
   BILL_CANCELLED: Undo2,
   BILL_EDITED: PencilLine,
+  SHOP_USE: Store,
 };
 
 const TONE: Record<MovementType, string> = {
@@ -30,6 +31,7 @@ const TONE: Record<MovementType, string> = {
   ADJUSTMENT: "bg-amber-50 text-amber-700 dark:bg-amber-500/10 dark:text-amber-300",
   BILL_CANCELLED: "bg-violet-50 text-violet-700 dark:bg-violet-500/10 dark:text-violet-300",
   BILL_EDITED: "bg-orange-50 text-orange-700 dark:bg-orange-500/10 dark:text-orange-300",
+  SHOP_USE: "bg-teal-50 text-teal-700 dark:bg-teal-500/10 dark:text-teal-300",
 };
 
 export function MovementTypeChip({ type, billId }: { type: MovementType; billId: string | null }) {
@@ -90,6 +92,7 @@ export function MovementList({
                 )}
                 <p className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
                   {showProduct ? <MovementTypeChip type={m.type} billId={m.billId} /> : null}
+                  {m.undone ? <span className="font-semibold">Undone</span> : null}
                   <span>{m.performedByName}</span>
                   <span aria-hidden>·</span>
                   <time dateTime={m.createdAt} title={formatDateTime(m.createdAt)}>

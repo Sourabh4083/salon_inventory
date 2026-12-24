@@ -104,7 +104,7 @@ function PickerBody({ currencySymbol, onPick, disableOutOfStock, search = quickS
                   <div className="min-w-0 flex-1">
                     <p className="truncate font-medium">{p.name}</p>
                     <p className="truncate text-xs text-muted-foreground">
-                      {p.categoryName} · {formatMoney(p.sellingPrice, currencySymbol)}
+                      {p.categoryName} · {p.shopUseOnly ? "Shop use only" : formatMoney(p.sellingPrice, currencySymbol)}
                       {p.barcode ? ` · ${p.barcode}` : ""}
                     </p>
                   </div>
