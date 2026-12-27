@@ -17,6 +17,7 @@ import {
 } from "@/lib/services/inbox";
 import { fillTemplate, toTemplateInfo } from "@/lib/whatsapp-api";
 import { can } from "@/lib/permissions";
+import { parseDateParam } from "@/lib/dates";
 import { seedBasics } from "./helpers";
 import type { SessionUser } from "@/lib/auth/session";
 
@@ -185,6 +186,29 @@ describe("chats", () => {
     expect((await listChats({ filter: "all", search: "curly" }, manager)).total).toBe(1);
     expect((await listChats({ filter: "all", search: "43210" }, manager)).total).toBe(1);
     expect((await listChats({ filter: "all", search: "nobody" }, manager)).total).toBe(0);
+  });
+
+  it("the list and its counts can show one day's chats, by the salon's midnight", async () => {
+    await deliver(incoming("m1", "Late night", new Date("2026-12-10T23:30:00+05:30")));
+    await deliver(incoming("m2", "Later", new Date("2026-12-12T00:10:00+05:30")));
+    const day = (d: string) => parseDateParam(d)!;
+    const total = async (d: string) => (await listChats({ filter: "all", day: day(d) }, manager)).total;
+    // Found on every day they wrote, not only the last one.
+    expect([await total("2026-12-10"), await total("2026-12-11"), await total("2026-12-12")]).toEqual([1, 0, 1]);
+    expect((await listChats({ filter: "done", day: day("2026-12-10") }, manager)).total).toBe(0);
+    expect(await inboxCounts(manager, new Date(), day("2026-12-10"))).toMatchObject({ waiting: 1, open: 1, done: 0, all: 1 });
+    expect(await inboxCounts(manager, new Date(), day("2026-12-11"))).toEqual({ waiting: 0, late: 0, open: 0, done: 0, all: 0 });
+  });
+
+  it("opening a chat on an older day loads back to that day, even past the usual limit", async () => {
+    await deliver(incoming("m1", "First", new Date("2026-12-01T12:00:00+05:30")));
+    const { id } = await chatOf();
+    const start = new Date("2026-12-05T10:00:00+05:30").getTime();
+    await prisma.chatMessage.createMany({
+      data: Array.from({ length: 320 }, (_, i) => ({ chatId: id, waMessageId: `x${i}`, direction: "IN" as const, origin: "CUSTOMER" as const, type: "text", text: `n${i}`, status: "RECEIVED" as const, at: new Date(start + i * 1000) })),
+    });
+    expect((await getChat(id, manager))!.messages).toHaveLength(300);
+    expect((await getChat(id, manager, new Date(), parseDateParam("2026-12-01")))!.messages[0].text).toBe("First");
   });
 
   it("employee chips are labels; several allowed, and the list can show one employee's chats", async () => {

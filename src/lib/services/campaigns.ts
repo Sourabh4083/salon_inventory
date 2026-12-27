@@ -140,7 +140,7 @@ async function tallies(range: { from: Date; to: Date }, groupBy: (c: Click) => {
   const [customers, replies, hours] = await Promise.all([
     prisma.customer.findMany({ where: { id: { in: customerIds } }, select: { id: true, phoneKey: true } }),
     prisma.chatMessage.findMany({
-      where: { direction: "OUT", fromHistory: false, chat: { customerId: { in: customerIds } }, at: { gte: range.from } },
+      where: { direction: "OUT", broadcastId: null, fromHistory: false, chat: { customerId: { in: customerIds } }, at: { gte: range.from } },
       select: { at: true, chat: { select: { customerId: true } } },
       orderBy: { at: "asc" },
     }),

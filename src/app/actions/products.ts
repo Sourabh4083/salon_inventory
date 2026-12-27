@@ -139,7 +139,7 @@ export async function setCategoryNeedsServiceAction(input: { id: string; needsSe
     const user = await requirePermission("category.manage");
     if (typeof input?.id !== "string" || typeof input.needsService !== "boolean") return { ok: false, error: "Something went wrong. Please try again." };
     const category = await setCategoryNeedsService(input.id, input.needsService, user);
-    revalidatePath("/settings");
+    revalidatePath("/settings", "layout");
     revalidatePath("/calls");
     return { ok: true, data: { id: category.id, needsService: category.needsService, removedCalls: category.removedCalls, addedReminders: category.addedReminders } };
   } catch (err) {
@@ -153,7 +153,7 @@ export async function createCategoryAction(input: { name: string }): Promise<Act
     const parsed = categorySchema.safeParse(input);
     if (!parsed.success) return { ok: false, error: "Please fix the highlighted fields.", fieldErrors: fieldErrors(parsed.error) };
     const category = await createCategory(parsed.data.name, user);
-    revalidatePath("/settings");
+    revalidatePath("/settings", "layout");
     revalidatePath("/inventory");
     return { ok: true, data: { id: category.id, name: category.name } };
   } catch (err) {

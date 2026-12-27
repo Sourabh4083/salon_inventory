@@ -96,7 +96,7 @@ export async function setOwnerNamesAction(input: OwnerNamesInput): Promise<Actio
     const parsed = ownerNamesSchema.safeParse(input);
     if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message ?? "Please check the names." };
     await setOwnerNames(parsed.data.names, user.id);
-    revalidatePath("/settings");
+    revalidatePath("/settings", "layout");
     revalidatePath("/reports");
     return { ok: true, data: undefined };
   } catch (err) {

@@ -36,7 +36,7 @@ export async function buildLeadSummary(slot: SummarySlot, now = new Date()): Pro
   });
   let replied = 0;
   for (const f of firstIn) {
-    if (await prisma.chatMessage.count({ where: { chatId: f.chatId, direction: "OUT", at: { gte: f._min.at!, lte: now } } })) replied++;
+    if (await prisma.chatMessage.count({ where: { chatId: f.chatId, direction: "OUT", broadcastId: null, at: { gte: f._min.at!, lte: now } } })) replied++;
   }
   const [waiting, late, comingNext, followUpsNext] = await Promise.all([
     prisma.chat.count({ where: { awaitingSince: { not: null } } }),
