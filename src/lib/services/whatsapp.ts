@@ -5,6 +5,8 @@ import { recordCustomer } from "@/lib/services/customers";
 import { phoneKey } from "@/lib/phone";
 import { replyDue, type ShopHours } from "@/lib/shop-hours";
 import { loadShopHours } from "@/lib/services/settings";
+import { wantsNoOffers } from "@/lib/whatsapp-webhook";
+import { bulkIntoChat, bulkStatuses, turnOffersOff } from "@/lib/services/broadcast-events";
 import type { AccountEvents, IncomingMessage, OtherMessage, StatusUpdate, WebhookEvents } from "@/lib/whatsapp-webhook";
 
 /**
@@ -142,17 +144,23 @@ async function saveIncoming(m: IncomingMessage, result: SaveResult, hours: ShopH
     result.saved++;
     await tx.customer.updateMany({ where: { id: customerId, OR: [{ lastMessageAt: null }, { lastMessageAt: { lt: m.at } }] }, data: { lastMessageAt: m.at } });
 
+    // "Stop offers" is a wish, not a question: nobody has to answer it.
+    const stop = wantsNoOffers(m);
+    if (stop) await turnOffersOff(tx, key, m.at);
     const chatId = await touchChat(tx, customerId, {
       at: m.at,
       preview: previewOf(m.type, m.text),
       incoming: true,
-      dueAt: replyDue(m.at, hours, hours.replyTargetMinutes),
+      createAs: stop ? "DONE" : undefined,
+      dueAt: stop ? undefined : replyDue(m.at, hours, hours.replyTargetMinutes),
       ad: m.fromAd && m.ad?.id ? { id: m.ad.id, headline: m.ad.headline } : null,
     });
     await tx.chatMessage.createMany({
       data: [{ chatId, direction: "IN", origin: "CUSTOMER", waMessageId: m.id, type: m.type, text: m.text, mediaId: m.media?.id, mediaMime: m.media?.mime, status: "RECEIVED", at: m.at }],
       skipDuplicates: true,
     });
+    // The bulk message they are answering, when they had no chat until now.
+    await bulkIntoChat(tx, key, chatId);
     // Not added to Calls here: staff decide in the chat (Follow up / Coming puts the number on Calls).
   });
 }
@@ -180,6 +188,7 @@ export async function applyStatuses(statuses: StatusUpdate[]): Promise<number> {
     });
     changed += count;
   }
+  await bulkStatuses(statuses);
   return changed;
 }
 

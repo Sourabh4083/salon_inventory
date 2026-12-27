@@ -117,9 +117,9 @@ async function toRows(rows: Row[]): Promise<ChatRowDTO[]> {
   }));
 }
 
-/** Chats where the customer or the shop wrote something on that day (salon time). */
+/** Chats where the customer or the shop wrote something on that day (salon time). Bulk messages don't count. */
 function messagedOn(day: Date): Prisma.ChatWhereInput {
-  return { messages: { some: { at: { gte: startOfDay(day), lte: endOfDay(day) } } } };
+  return { messages: { some: { broadcastId: null, at: { gte: startOfDay(day), lte: endOfDay(day) } } } };
 }
 
 export async function listChats(params: ChatListParams, actor: SessionUser): Promise<ChatPage> {
@@ -320,7 +320,9 @@ export async function messageMedia(messageId: string, actor: SessionUser): Promi
 /** WhatsApp's number for a customer: country code, no +. Indian 10-digit numbers get 91. */
 export function waNumber(phone: string): string {
   const digits = phone.replace(/\D/g, "");
-  return digits.length === 10 ? `91${digits}` : digits;
+  // "098765 43210" is a 10-digit number with a trunk 0.
+  const local = digits.replace(/^0+/, "");
+  return local.length === 10 ? `91${local}` : local;
 }
 
 type Outgoing = { type: string; text: string | null; templateName?: string; mediaId?: string; mediaMime?: string };
@@ -401,16 +403,20 @@ export async function sendPhoto(chatId: string, file: File, caption: string | nu
 
 export async function inboxTemplates(actor: SessionUser): Promise<TemplateInfo[]> {
   assertInbox(actor);
-  return listTemplates();
+  // A template with a photo can only be sent when the photo is here (made in Settings).
+  const photos = new Set((await prisma.whatsappTemplate.findMany({ where: { photoMime: { not: null } }, select: { name: true } })).map((t) => t.name));
+  return (await listTemplates()).filter((t) => !t.headerImage || photos.has(t.name));
 }
 
 export async function sendTemplateReply(chatId: string, name: string, language: string, values: string[], actor: SessionUser): Promise<ChatMessageDTO> {
   assertInbox(actor);
-  const template = (await listTemplates()).find((t) => t.name === name && t.language === language);
+  const template = (await inboxTemplates(actor)).find((t) => t.name === name && t.language === language);
   if (!template) throw new AppError("That template is not approved (or no longer exists) in WhatsApp.", "VALIDATION");
   const filled = template.params.map((_, i) => values[i]?.trim() ?? "");
   if (filled.some((v) => !v)) throw new AppError("Fill in every blank in the template.", "VALIDATION");
-  return deliver(chatId, actor, { type: "template", text: fillTemplate(template, filled), templateName: template.name }, (to) => sendTemplate(to, template, filled));
+  const photo = template.headerImage ? await prisma.whatsappTemplate.findUnique({ where: { name }, select: { photo: true, photoMime: true } }) : null;
+  const mediaId = photo?.photo && photo.photoMime ? await uploadMedia(new Blob([photo.photo as BlobPart], { type: photo.photoMime }), "photo") : undefined;
+  return deliver(chatId, actor, { type: "template", text: fillTemplate(template, filled), templateName: template.name, mediaId, mediaMime: photo?.photoMime ?? undefined }, (to) => sendTemplate(to, template, filled, mediaId));
 }
 
 /* ---------- Waiting and lead stage ---------- */

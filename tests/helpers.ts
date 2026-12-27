@@ -10,6 +10,9 @@ export async function resetDatabase() {
   await prisma.whatsappConnection.deleteMany();
   await prisma.whatsappContact.deleteMany();
   await prisma.chatMessage.deleteMany();
+  await prisma.offersOff.deleteMany();
+  await prisma.broadcast.deleteMany();
+  await prisma.whatsappTemplate.deleteMany();
   await prisma.chat.deleteMany();
   await prisma.customerContact.deleteMany();
   await prisma.customer.deleteMany();

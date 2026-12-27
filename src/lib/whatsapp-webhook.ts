@@ -117,8 +117,13 @@ export function parseWebhook(body: unknown, onlyPhoneNumberId?: string | null): 
   return out.sort((a, b) => a.at.getTime() - b.at.getTime());
 }
 
+/** "Stop offers" (the button under a bulk message), or STOP / UNSUBSCRIBE typed on its own. */
+export function wantsNoOffers(m: Pick<IncomingMessage, "type" | "text">): boolean {
+  return (m.type === "text" || m.type === "button" || m.type === "interactive") && /^(stop|unsubscribe|stop offers)[\s.!]*$/i.test(m.text ?? "");
+}
+
 /** A delivery receipt for a message we sent: sent → delivered → read, or failed. */
-export type StatusUpdate = { waMessageId: string; status: "SENT" | "DELIVERED" | "READ" | "FAILED"; at: Date; error: string | null };
+export type StatusUpdate = { waMessageId: string; status: "SENT" | "DELIVERED" | "READ" | "FAILED"; at: Date; error: string | null; /** Meta's error number. */ code: number | null };
 
 /**
  * A message the shop sent that this app did not send: typed in the WhatsApp Business app on the
@@ -176,7 +181,7 @@ export function parseWebhookEvents(body: unknown, onlyPhoneNumberId?: string | n
           if (!s || !id || !st) continue;
           const err = obj(arr(s.errors)[0]);
           const error = err ? (str(obj(err.error_data)?.details) ?? str(err.message) ?? str(err.title) ?? `Error ${String(err.code ?? "")}`.trim()) : null;
-          events.statuses.push({ waMessageId: id, status: st, at: when(s.timestamp), error });
+          events.statuses.push({ waMessageId: id, status: st, at: when(s.timestamp), error, code: typeof err?.code === "number" ? err.code : null });
         }
       } else if (field === "smb_message_echoes") {
         for (const echo of arr(value.message_echoes)) {
