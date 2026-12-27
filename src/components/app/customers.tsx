@@ -6,6 +6,7 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { toast } from "sonner";
 import { BellRing, Cake, CheckCircle2, LoaderCircle, Megaphone, MessageCircle, Pencil, Receipt, Repeat, Send, Trash2, UserRound } from "lucide-react";
 import { customerMessageSentAction, deleteCustomerAction, reminderSentAction, updateCustomerAction } from "@/app/actions/customers";
+import { setOffersAction } from "@/app/actions/broadcasts";
 import type { CustomerProfileDTO, CustomerReminderDTO, CustomerRowDTO } from "@/lib/services/customers";
 import { LOST_AFTER_DAYS, SOURCE_CHIP, SOURCE_LABEL } from "@/lib/customer-labels";
 import type { LeadSource } from "@/generated/prisma/enums";
@@ -354,6 +355,29 @@ export function CustomerActions({ customer: c, tagSuggestions, canEdit, canDelet
         </AlertDialogContent>
       </AlertDialog>
     </>
+  );
+}
+
+/** Off = bulk messages (offers, events) skip this customer. */
+export function OffersSwitch({ phoneKey, on, canEdit }: { phoneKey: string; on: boolean; canEdit: boolean }) {
+  const router = useRouter();
+  const [pending, start] = useTransition();
+  const id = useId();
+  const change = (next: boolean) =>
+    start(async () => {
+      const res = await setOffersAction(phoneKey, next);
+      if (!res.ok) return void toast.error(res.error);
+      toast.success(next ? "Offers on" : "Offers off: bulk messages skip them");
+      router.refresh();
+    });
+  return (
+    <label htmlFor={id} className="flex cursor-pointer items-start gap-3 rounded-2xl border bg-card p-4 shadow-xs">
+      <Switch id={id} checked={on} onCheckedChange={change} disabled={!canEdit || pending} className="mt-0.5" />
+      <span className="space-y-0.5">
+        <span className="block text-sm font-medium">Offers on WhatsApp</span>
+        <span className="block text-xs text-muted-foreground">{on ? "Included in bulk messages." : "Wants no offers: bulk messages skip them. Bills and reminders still go."}</span>
+      </span>
+    </label>
   );
 }
 

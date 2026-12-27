@@ -1,10 +1,12 @@
 import Link from "next/link";
 import { Suspense } from "react";
-import { MessageCircle } from "lucide-react";
+import { Megaphone, MessageCircle } from "lucide-react";
 import type { SessionUser } from "@/lib/auth/session";
 import { INBOX_FILTERS, inboxCounts, listChats, type InboxFilter } from "@/lib/services/inbox";
 import { campaignOptions } from "@/lib/services/campaigns";
 import { AlertsButton, CampaignFilter, ChatList, DateFilter, InboxAutoRefresh } from "@/components/app/inbox";
+import { Button } from "@/components/ui/button";
+import { can } from "@/lib/permissions";
 import { OrderSearch } from "@/components/app/order-search";
 import { parseDateParam, toDateParam } from "@/lib/dates";
 import { formatDate } from "@/lib/format";
@@ -60,7 +62,12 @@ export async function InboxFrame({ user, params, activeId, children }: { user: S
             <h1 className="flex items-center gap-2 font-heading text-lg">
               <MessageCircle className="size-5 text-emerald-600" /> WhatsApp
             </h1>
-            <AlertsButton className="ml-auto" />
+            {can(user.role, "settings.manage") ? (
+              <Button variant="outline" size="sm" className="ml-auto h-8" render={<Link href="/settings/whatsapp/bulk" />}>
+                <Megaphone /> Bulk
+              </Button>
+            ) : null}
+            <AlertsButton className={can(user.role, "settings.manage") ? undefined : "ml-auto"} />
           </div>
           <Suspense>
             <OrderSearch placeholder="Search name, number or message..." />

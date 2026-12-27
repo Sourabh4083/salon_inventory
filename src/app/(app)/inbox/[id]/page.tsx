@@ -5,6 +5,7 @@ import { Phone, Receipt, UserRound } from "lucide-react";
 import { requirePermissionPage } from "@/lib/auth/guards";
 import { can } from "@/lib/permissions";
 import { getChat, markChatRead } from "@/lib/services/inbox";
+import { offersAreOff } from "@/lib/services/broadcasts";
 import { getCustomerProfile } from "@/lib/services/customers";
 import { listBillingEmployees } from "@/lib/services/open-bills";
 import { getQuickReplies, getSettings } from "@/lib/services/settings";
@@ -27,12 +28,13 @@ export default async function ChatPage({ params, searchParams }: { params: Promi
   const day = parseDateParam(query.date);
   const chat = await getChat(id, user, new Date(), day);
   if (!chat) notFound();
-  const [profile, employees, quickReplies, settings, sending] = await Promise.all([
+  const [profile, employees, quickReplies, settings, sending, offersOff] = await Promise.all([
     getCustomerProfile(chat.phoneKey, user),
     listBillingEmployees(chat.employeeIds),
     getQuickReplies(),
     getSettings(),
     loadSendConfig(),
+    offersAreOff(chat.phoneKey),
   ]);
   const billHref = `/billing/new?phone=${encodeURIComponent(chat.phone)}${chat.name ? `&name=${encodeURIComponent(chat.name)}` : ""}`;
 
@@ -40,7 +42,7 @@ export default async function ChatPage({ params, searchParams }: { params: Promi
     <InboxFrame user={user} params={query} activeId={id}>
       <div className="flex h-full min-h-0">
         <div className="min-w-0 flex-1">
-          <ChatView chat={chat} day={day ? toDateParam(day) : null} employees={employees} quickReplies={quickReplies} canSend={sending !== null} links={{ bill: can(user.role, "bill.create") ? billHref : null, customer: profile ? `/customers/${chat.phoneKey}` : null }} canTrack={can(user.role, "enquiry.manage")} />
+          <ChatView chat={chat} offersOff={offersOff} day={day ? toDateParam(day) : null} employees={employees} quickReplies={quickReplies} canSend={sending !== null} links={{ bill: can(user.role, "bill.create") ? billHref : null, customer: profile ? `/customers/${chat.phoneKey}` : null }} canTrack={can(user.role, "enquiry.manage")} />
         </div>
         {profile ? (
           <aside aria-label="Customer" className="hidden w-72 shrink-0 space-y-4 overflow-y-auto border-l p-4 xl:block">

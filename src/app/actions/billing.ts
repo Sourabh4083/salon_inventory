@@ -83,7 +83,7 @@ export async function discardOpenBillAction(openBillId: string): Promise<ActionR
     const user = await requirePermission("bill.create");
     await discardOpenBill(openBillId, user);
     revalidatePath("/billing");
-    revalidatePath("/settings");
+    revalidatePath("/settings", "layout");
     return { ok: true, data: undefined };
   } catch (err) {
     return toActionError(err);
@@ -213,7 +213,7 @@ export async function createServiceAction(input: ServiceInput): Promise<ActionRe
     const parsed = serviceSchema.safeParse(input);
     if (!parsed.success) return { ok: false, error: "Please fix the highlighted fields.", fieldErrors: fieldErrors(parsed.error) };
     const service = await createService(parsed.data, user);
-    revalidatePath("/settings");
+    revalidatePath("/settings", "layout");
     revalidatePath("/billing/new");
     return { ok: true, data: service };
   } catch (err) {
@@ -233,7 +233,7 @@ export async function updateServiceAction(
     const parsed = serviceSchema.partial().safeParse(patch);
     if (!parsed.success) return { ok: false, error: "Please fix the highlighted fields.", fieldErrors: fieldErrors(parsed.error) };
     const service = await updateService(id, { ...parsed.data, isActive: input.isActive }, user);
-    revalidatePath("/settings");
+    revalidatePath("/settings", "layout");
     revalidatePath("/billing/new");
     return { ok: true, data: service };
   } catch (err) {

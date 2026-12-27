@@ -102,7 +102,7 @@ export async function setQuickRepliesAction(replies: string[]): Promise<ActionRe
     const parsed = z.array(z.string().max(1000)).max(50).safeParse(replies);
     if (!parsed.success) return { ok: false, error: "Each quick reply can be at most 1000 characters." };
     await setQuickReplies(parsed.data, user.id);
-    revalidatePath("/settings");
+    revalidatePath("/settings", "layout");
     refresh();
     return { ok: true, data: undefined };
   } catch (err) {
@@ -172,7 +172,7 @@ export async function setLeadSettingsAction(input: { opens: string; closes: stri
     const parsed = leadSettingsSchema.safeParse(input);
     if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message ?? "Please check the fields." };
     await setLeadSettings(parsed.data, user.id);
-    revalidatePath("/settings");
+    revalidatePath("/settings", "layout");
     return { ok: true, data: undefined };
   } catch (err) {
     return toActionError(err);
