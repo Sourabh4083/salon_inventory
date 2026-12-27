@@ -20,7 +20,7 @@ export function SettingsTabs() {
           key={href}
           href={href}
           aria-current={href === active ? "page" : undefined}
-          className={cn("inline-flex min-h-10 items-center justify-center gap-2 rounded-lg px-4 text-sm font-medium transition-colors", href === active ? "bg-background text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground")}
+          className={cn("inline-flex min-h-10 items-center justify-center gap-2 rounded-lg px-2 text-sm font-medium transition-colors sm:px-4", href === active ? "bg-background text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground")}
         >
           <Icon className="size-4" /> {label}
         </Link>

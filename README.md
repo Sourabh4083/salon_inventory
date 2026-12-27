@@ -110,6 +110,11 @@ ledger, money is handled in integer paise, and all permissions are enforced on t
   due, Replacement due, We miss you, Payment reminder; editable in Settings), so staff press Send in
   WhatsApp. Sending a servicing reminder is noted on Calls and the follow-up call moves 2 days on;
   "Send today's reminders" walks through everyone due. WhatsApp chats are kept for good.
+- **WhatsApp templates and bulk messages** (Settings → WhatsApp settings, owner): write a message with an
+  optional photo, send it to Meta for approval and see when it is approved. An approved offer goes to all
+  billed customers, a tag, customers who have not come for 60+ days, WhatsApp chats without a bill, or
+  pasted numbers. It sends while the page is open and can be continued later; nobody gets it twice. Every
+  offer has a **Stop offers** button, and staff can turn offers off for a customer.
 - **Employees**: staff records, masked Aadhaar number, document uploads (JPG, PNG, WebP or PDF up to
   4 MB, stored in PostgreSQL), monthly salary, salary payment log and cash advances.
 - **Attendance**: a day list (Present, Holiday, Absent; Half day under More) with an All present
@@ -157,6 +162,8 @@ ledger, money is handled in integer paise, and all permissions are enforced on t
 | Create bills, open bills, print receipts | ✓ | ✓ |
 | Record payments on pay-later bills | ✓ | ✓ |
 | Send a bill on WhatsApp | ✓ | ✓ |
+| Turn WhatsApp offers on or off for a customer | ✓ | ✓ |
+| Make WhatsApp templates, send bulk messages | ✓ | – |
 | Edit or cancel bills, remove payments, turn off a bill link, manage services | ✓ | – |
 | View purchase orders, mark deliveries received | ✓ | ✓ |
 | Place purchase orders, adding new products while ordering (no costs for the manager) | ✓ | ✓ |
@@ -361,6 +368,7 @@ sequences (`product_number_seq`, `bill_number_seq`, `order_number_seq`) created 
 | Billing | `Service`, `Bill`, `BillItem`, `BillPayment`, `OpenBill` |
 | Staff | `Employee`, `EmployeeDocument`, `SalaryPayment`, `EmployeeAdvance`, `Attendance` |
 | Shop | `Expense`, `Enquiry` (leads and servicing reminders), `EnquiryCall` |
+| WhatsApp bulk | `WhatsappTemplate`, `Broadcast`, `BroadcastRecipient`, `OffersOff` (numbers that want no offers) |
 | Money | `CashDeposit`, `OwnerWithdrawal`; opening balances and owner names live on `BusinessSettings` |
 
 ## Business rules
@@ -493,12 +501,22 @@ be charged by Meta; replies typed on the phone and the `wa.me` buttons stay free
 4. In **WhatsApp → Configuration → Webhook**: Callback URL `https://<your app>/api/whatsapp/webhook`, the
    same verify token, and subscribe to **messages**, **smb_message_echoes**, **history**,
    **smb_app_state_sync** and **account_update**. Do this before connecting: old chats are sent only once.
-   Then, as the owner, press **Settings → Connect WhatsApp** and choose the existing WhatsApp Business app
+   Then, as the owner, press **Settings → WhatsApp settings → Connect WhatsApp** and choose the existing WhatsApp Business app
    (coexistence). Until a number is connected, `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_ACCESS_TOKEN` and
    `WHATSAPP_BUSINESS_ACCOUNT_ID` can point at Meta's test number.
 5. Run ads with **Click to WhatsApp** (destination: WhatsApp). Messages from those ads carry the ad's
    id and headline, which the app uses to count customers per ad.
 6. Test: send "hi" to the number from another phone; it appears in the WhatsApp inbox.
+
+### Templates and bulk messages
+
+- Meta checks each template (up to 24 hours). Text and status always come from Meta; the photo is also kept
+  in the app because it is sent again with every message.
+- Meta charges for each delivered template message and needs a payment method on the WhatsApp account.
+- A new account can write first to about 250 people in 24 hours; Meta raises this over time. When the limit
+  is reached the bulk message pauses, and **Continue** sends the rest later.
+- Send only to people who agreed to hear from the shop. Reports from strangers can get the number blocked.
+- Try a new setup with one text template, then one with a photo, then a bulk message to your own numbers.
 
 Record ad spend as an expense with **This is ad spend** ticked, so the Marketing report can work out
 the cost per ad customer.
