@@ -10,6 +10,7 @@ import {
   Check,
   CheckCheck,
   Bell,
+  CalendarDays,
   BellOff,
   Clock3,
   Megaphone,
@@ -25,6 +26,7 @@ import {
   Smartphone,
   UserRound,
   UsersRound,
+  X,
   Zap,
 } from "lucide-react";
 import type { ChatDTO, ChatMessageDTO, ChatRowDTO } from "@/lib/services/inbox";
@@ -33,6 +35,7 @@ import { LeadStageBar, StageChip } from "@/components/app/lead-stage";
 import { beep, setAlertsEnabled, useAlertsOn } from "@/components/app/unread-badge";
 import type { TemplateInfo } from "@/lib/whatsapp-api";
 import { clearWaitingAction, loadTemplatesAction, sendPhotoAction, sendReplyAction, sendTemplateAction, setChatEmployeesAction, setChatStatusAction } from "@/app/actions/inbox";
+import { toDateParam } from "@/lib/dates";
 import { formatDate, formatRelative } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -150,6 +153,42 @@ export function CampaignFilter({ options, value }: { options: CampaignOption[]; 
         )}
       </select>
     </label>
+  );
+}
+
+/** Shows only chats with a message on one day; the tabs then count that day's chats. */
+export function DateFilter({ value, today }: { value: string; today: string }) {
+  const router = useRouter();
+  const pathname = usePathname();
+  const params = useSearchParams();
+  const change = (v: string) => {
+    const next = new URLSearchParams(params.toString());
+    if (v) next.set("date", v);
+    else next.delete("date");
+    // A new day starts on All, and clearing it goes back to the usual list.
+    next.delete("filter");
+    next.delete("n");
+    const qs = next.toString();
+    router.replace(qs ? `${pathname}?${qs}` : pathname, { scroll: false });
+  };
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // A short pause, so typing "12" does not jump to day 1 on the way. A year still being typed is ignored.
+  const onType = (v: string) => {
+    if (timer.current) clearTimeout(timer.current);
+    if (v === value || (v && (v < "2000-01-01" || v > today))) return;
+    timer.current = setTimeout(() => change(v), 600);
+  };
+  return (
+    <div className="flex items-center gap-2">
+      <CalendarDays className="size-4 shrink-0 text-muted-foreground" />
+      {/* Keyed by the day so clearing also empties a half-typed date. */}
+      <Input key={value} type="date" defaultValue={value} max={today} onChange={(e) => onType(e.target.value)} className="h-9 min-w-0 flex-1" aria-label="Show chats from this date" />
+      {value ? (
+        <Button variant="ghost" size="sm" className="h-9" onClick={() => change("")}>
+          <X /> All dates
+        </Button>
+      ) : null}
+    </div>
   );
 }
 
@@ -282,17 +321,21 @@ function dayKey(iso: string) {
   return formatDate(iso);
 }
 
-function Messages({ messages, more }: { messages: ChatMessageDTO[]; more: boolean }) {
+function Messages({ messages, more, day }: { messages: ChatMessageDTO[]; more: boolean; day: string | null }) {
+  const dayStart = useRef<HTMLParagraphElement>(null);
+  // The first message of the day picked in the list (none if they did not write that day).
+  const dayFirstId = day ? messages.find((m) => toDateParam(new Date(m.at)) === day)?.id : undefined;
   const end = useRef<HTMLDivElement>(null);
   const box = useRef<HTMLDivElement>(null);
   const lastId = messages.at(-1)?.id;
   const first = useRef(true);
-  // Jump to the newest message on open, and follow new ones if the reader is near the bottom.
+  // Jump to the newest message (or the picked day) on open, and follow new ones if the reader is near the bottom.
   useLayoutEffect(() => {
     const el = box.current;
     if (!el) return;
     const near = el.scrollHeight - el.scrollTop - el.clientHeight < 200;
-    if (first.current || near) end.current?.scrollIntoView({ block: "end" });
+    if (first.current && dayStart.current) dayStart.current.scrollIntoView({ block: "start" });
+    else if (first.current || near) end.current?.scrollIntoView({ block: "end" });
     first.current = false;
   }, [lastId]);
   return (
@@ -302,7 +345,7 @@ function Messages({ messages, more }: { messages: ChatMessageDTO[]; more: boolea
       {messages.map((m, i) => (
         <Fragment key={m.id}>
           {i === 0 || dayKey(messages[i - 1].at) !== dayKey(m.at) ? (
-            <p className="sticky top-0 z-10 mx-auto w-fit rounded-full bg-background/90 px-3 py-0.5 text-[11px] font-medium text-muted-foreground shadow-xs">{formatRelative(m.at) === timeOf(m.at) ? "Today" : formatRelative(m.at)}</p>
+            <p ref={m.id === dayFirstId ? dayStart : undefined} className="sticky top-0 z-10 mx-auto w-fit rounded-full bg-background/90 px-3 py-0.5 text-[11px] font-medium text-muted-foreground shadow-xs">{formatRelative(m.at) === timeOf(m.at) ? "Today" : formatRelative(m.at)}</p>
           ) : null}
           <Bubble m={m} />
         </Fragment>
@@ -320,6 +363,8 @@ type ChatLinks = { bill: string | null; customer: string | null };
 function ChatHeader({ chat, employees, links, canTrack }: { chat: ChatDTO; employees: { id: string; name: string }[]; links: ChatLinks; canTrack: boolean }) {
   const router = useRouter();
   const [pending, start] = useTransition();
+  // Back to the same list: date, filter and search are kept.
+  const search = useSearchParams().toString();
   const [picking, setPicking] = useState(false);
   const [ids, setIds] = useOptimistic(chat.employeeIds);
 
@@ -353,7 +398,7 @@ function ChatHeader({ chat, employees, links, canTrack }: { chat: ChatDTO; emplo
   return (
     <div className="border-b bg-background px-3 py-2.5 sm:px-4">
       <div className="flex items-center gap-2">
-        <Button variant="ghost" size="icon-lg" className="size-10 md:hidden" aria-label="Back to chats" render={<Link href="/inbox" />}>
+        <Button variant="ghost" size="icon-lg" className="size-10 md:hidden" aria-label="Back to chats" render={<Link href={search ? `/inbox?${search}` : "/inbox"} />}>
           <ArrowLeft className="size-5" />
         </Button>
         <div className="min-w-0 flex-1">
@@ -378,23 +423,23 @@ function ChatHeader({ chat, employees, links, canTrack }: { chat: ChatDTO; emplo
         )}
         {/* On big screens the customer card beside the chat has these. */}
         {links.bill || links.customer ? (
-        <DropdownMenu>
-          <DropdownMenuTrigger render={<Button variant="ghost" size="icon-lg" className="size-9 xl:hidden" aria-label="More" />}>
-            <EllipsisVertical className="size-5" />
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end">
-            {links.bill ? (
-              <DropdownMenuItem render={<Link href={links.bill} />}>
-                <Receipt /> New bill
-              </DropdownMenuItem>
-            ) : null}
-            {links.customer ? (
-              <DropdownMenuItem render={<Link href={links.customer} />}>
-                <UserRound /> Customer page
-              </DropdownMenuItem>
-            ) : null}
-          </DropdownMenuContent>
-        </DropdownMenu>
+          <DropdownMenu>
+            <DropdownMenuTrigger render={<Button variant="ghost" size="icon-lg" className="size-9 xl:hidden" aria-label="More" />}>
+              <EllipsisVertical className="size-5" />
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              {links.bill ? (
+                <DropdownMenuItem render={<Link href={links.bill} />}>
+                  <Receipt /> New bill
+                </DropdownMenuItem>
+              ) : null}
+              {links.customer ? (
+                <DropdownMenuItem render={<Link href={links.customer} />}>
+                  <UserRound /> Customer page
+                </DropdownMenuItem>
+              ) : null}
+            </DropdownMenuContent>
+          </DropdownMenu>
         ) : null}
       </div>
       {chat.awaitingSince ? (
@@ -722,6 +767,7 @@ function ReplyBox({ chat, quickReplies, canSend }: { chat: ChatDTO; quickReplies
 
 export function ChatView({
   chat,
+  day,
   employees,
   quickReplies,
   canSend,
@@ -729,6 +775,8 @@ export function ChatView({
   canTrack,
 }: {
   chat: ChatDTO;
+  /** The day picked in the list (YYYY-MM-DD): the chat opens there. */
+  day: string | null;
   employees: { id: string; name: string }[];
   quickReplies: string[];
   canSend: boolean;
@@ -739,7 +787,7 @@ export function ChatView({
   return (
     <div className="flex h-full min-h-0 flex-col">
       <ChatHeader chat={chat} employees={employees} links={links} canTrack={canTrack} />
-      <Messages messages={chat.messages} more={chat.more} />
+      <Messages key={`${chat.id} ${day ?? ""}`} messages={chat.messages} more={chat.more} day={day} />
       <ReplyBox key={chat.id} chat={chat} quickReplies={quickReplies} canSend={canSend} />
     </div>
   );

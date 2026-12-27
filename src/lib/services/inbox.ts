@@ -7,7 +7,7 @@ import { can } from "@/lib/permissions";
 import { phoneKey } from "@/lib/phone";
 import { previewOf, touchChat } from "@/lib/services/whatsapp";
 import { logCall, markVisited, OPEN_STATUSES } from "@/lib/services/enquiries";
-import { startOfDay } from "@/lib/dates";
+import { endOfDay, startOfDay } from "@/lib/dates";
 import { callLogSchema } from "@/lib/validation/schemas";
 import { adIdsForCampaign } from "@/lib/services/campaigns";
 import { fillTemplate, listTemplates, sendImage, sendTemplate, sendText, uploadMedia, type TemplateInfo } from "@/lib/whatsapp-api";
@@ -54,7 +54,7 @@ export type ChatRowDTO = {
   lead: LeadStage | null;
 };
 
-export type ChatListParams = { filter?: InboxFilter; search?: string; employeeId?: string; campaign?: string; page?: number; pageSize?: number };
+export type ChatListParams = { filter?: InboxFilter; search?: string; employeeId?: string; campaign?: string; /** Only chats with a message on this day. */ day?: Date | null; page?: number; pageSize?: number };
 export type ChatPage = { items: ChatRowDTO[]; total: number; page: number; pageSize: number; pageCount: number };
 
 const rowSelect = {
@@ -117,6 +117,11 @@ async function toRows(rows: Row[]): Promise<ChatRowDTO[]> {
   }));
 }
 
+/** Chats where the customer or the shop wrote something on that day (salon time). */
+function messagedOn(day: Date): Prisma.ChatWhereInput {
+  return { messages: { some: { at: { gte: startOfDay(day), lte: endOfDay(day) } } } };
+}
+
 export async function listChats(params: ChatListParams, actor: SessionUser): Promise<ChatPage> {
   assertInbox(actor);
   const filter = params.filter ?? "waiting";
@@ -124,6 +129,7 @@ export async function listChats(params: ChatListParams, actor: SessionUser): Pro
   if (filter === "waiting") and.push({ awaitingSince: { not: null } });
   if (filter === "open") and.push({ status: "OPEN" });
   if (filter === "done") and.push({ status: "DONE" });
+  if (params.day) and.push(messagedOn(params.day));
   if (params.employeeId) and.push({ employees: { some: { id: params.employeeId } } });
   if (params.campaign) {
     const adIds = await adIdsForCampaign(params.campaign);
@@ -151,14 +157,15 @@ export async function listChats(params: ChatListParams, actor: SessionUser): Pro
   return { items: await toRows(rows), total, page, pageSize, pageCount };
 }
 
-export async function inboxCounts(actor: SessionUser, now = new Date()): Promise<Record<InboxFilter | "late", number>> {
+export async function inboxCounts(actor: SessionUser, now = new Date(), day: Date | null = null): Promise<Record<InboxFilter | "late", number>> {
   assertInbox(actor);
+  const on = day ? messagedOn(day) : {};
   const [waiting, late, open, done, all] = await Promise.all([
-    prisma.chat.count({ where: { awaitingSince: { not: null } } }),
-    prisma.chat.count({ where: { replyDueAt: { lte: now } } }),
-    prisma.chat.count({ where: { status: "OPEN" } }),
-    prisma.chat.count({ where: { status: "DONE" } }),
-    prisma.chat.count(),
+    prisma.chat.count({ where: { ...on, awaitingSince: { not: null } } }),
+    prisma.chat.count({ where: { ...on, replyDueAt: { lte: now } } }),
+    prisma.chat.count({ where: { ...on, status: "OPEN" } }),
+    prisma.chat.count({ where: { ...on, status: "DONE" } }),
+    prisma.chat.count({ where: on }),
   ]);
   return { waiting, late, open, done, all };
 }
@@ -233,21 +240,25 @@ export type ChatDTO = ChatRowDTO & {
 };
 
 const MESSAGE_LIMIT = 300;
+/** Looking at an older day loads everything since that day, up to this many. */
+const DAY_MESSAGE_LIMIT = 2000;
 
-export async function getChat(id: string, actor: SessionUser, now = new Date()): Promise<ChatDTO | null> {
+export async function getChat(id: string, actor: SessionUser, now = new Date(), day: Date | null = null): Promise<ChatDTO | null> {
   assertInbox(actor);
   const chat = await prisma.chat.findUnique({
     where: { id },
     select: { ...rowSelect, lastIncomingAt: true, employees: { select: { id: true, name: true }, orderBy: { name: "asc" } } },
   });
   if (!chat) return null;
+  const sinceDay = day ? await prisma.chatMessage.count({ where: { chatId: id, at: { gte: startOfDay(day) } } }) : 0;
+  const limit = Math.min(DAY_MESSAGE_LIMIT, Math.max(MESSAGE_LIMIT, sinceDay));
   const messages = await prisma.chatMessage.findMany({
     where: { chatId: id },
     orderBy: [{ at: "desc" }, { createdAt: "desc" }],
-    take: MESSAGE_LIMIT + 1,
+    take: limit + 1,
     include: { sentBy: { select: { name: true } } },
   });
-  const more = messages.length > MESSAGE_LIMIT;
+  const more = messages.length > limit;
   const until = chat.lastIncomingAt ? chat.lastIncomingAt.getTime() + REPLY_WINDOW_MS : 0;
   return {
     ...(await toRows([chat]))[0],
@@ -255,7 +266,7 @@ export async function getChat(id: string, actor: SessionUser, now = new Date()):
     replyUntil: until > now.getTime() ? new Date(until).toISOString() : null,
     more,
     messages: messages
-      .slice(0, MESSAGE_LIMIT)
+      .slice(0, limit)
       .reverse()
       .map((m) => ({
         id: m.id,
