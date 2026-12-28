@@ -4,6 +4,7 @@ import type { CallResult, EnquiryKind, EnquiryStatus, LeadSource } from "@/gener
 import { AppError } from "@/lib/errors";
 import { can } from "@/lib/permissions";
 import { recordAudit } from "@/lib/services/audit";
+import { assertMessagesAllowed } from "@/lib/services/broadcast-events";
 import { applyServicingElsewhere, replaceDueOn, SENT_NOTE } from "@/lib/services/service-reminders";
 import { fromPaise, toPaise } from "@/lib/money";
 import { endOfDay } from "@/lib/dates";
@@ -206,6 +207,8 @@ export type CustomerRowDTO = {
   spent: string | null;
   owes: string;
   servicesElsewhere: boolean;
+  /** They asked to stop messages: no reminder, payment-due or we-miss-you text may go. */
+  messagesStopped: boolean;
   /** How they first found the shop; only a WhatsApp ad is shown (with its headline). */
   source: LeadSource;
   adHeadline: string | null;
@@ -223,6 +226,7 @@ type CustomerSqlRow = {
   name: string | null;
   tags: string[];
   servicesElsewhere: boolean;
+  messagesStopped: boolean;
   source: LeadSource;
   adHeadline: string | null;
   visits: number;
@@ -296,9 +300,12 @@ const CUSTOMER_STATS_SQL = Prisma.sql`
     ORDER BY e."phoneKey", e."createdAt" DESC
   )`;
 
-/** Due now: an open reminder whose day has come (a servicing one only if they get servicing here). */
+/**
+ * Reminders to send now: open ones whose day has come (a servicing one only if they get servicing
+ * here). Customers who asked to stop messages are left out; their date still shows under All.
+ */
 function dueNowSql(now: Date) {
-  return Prisma.sql`d.status <> 'FINISHED' AND d.due_on <= ${endOfDay(now)} AND NOT (d.kind = 'SERVICE' AND c."servicesElsewhere")`;
+  return Prisma.sql`d.status <> 'FINISHED' AND d.due_on <= ${endOfDay(now)} AND NOT (d.kind = 'SERVICE' AND c."servicesElsewhere") AND NOT EXISTS (SELECT 1 FROM "OffersOff" o WHERE o."phoneKey" = c."phoneKey")`;
 }
 
 export async function listCustomers(params: CustomerListParams, actor: SessionUser, now = new Date()): Promise<CustomerPage> {
@@ -327,7 +334,7 @@ export async function listCustomers(params: CustomerListParams, actor: SessionUs
 
   const rows = await prisma.$queryRaw<CustomerSqlRow[]>`
     ${CUSTOMER_STATS_SQL}
-    SELECT c.id, c."phoneKey", c.phone, c.name, c.tags, c."servicesElsewhere", c.source, c."adHeadline",
+    SELECT c.id, c."phoneKey", c.phone, c.name, c.tags, c."servicesElsewhere", c.source, c."adHeadline", EXISTS (SELECT 1 FROM "OffersOff" o WHERE o."phoneKey" = c."phoneKey") AS "messagesStopped",
            s.visits, s.first_visit AS "firstVisit", s.last_visit AS "lastVisit", s.spent, s.owes,
            d.id AS "dueId", d.kind AS "dueKind", d.status AS "dueStatus", d.due_on AS "dueOn", d.bought_at AS "dueBoughtAt", d.repl_sent AS "replSent",
            COUNT(*) OVER () AS total
@@ -353,6 +360,7 @@ export async function listCustomers(params: CustomerListParams, actor: SessionUs
       spent: money ? fromPaise(toPaise(r.spent ?? "0")) : null,
       owes: fromPaise(toPaise(r.owes ?? "0")),
       servicesElsewhere: r.servicesElsewhere,
+      messagesStopped: r.messagesStopped,
       source: r.source,
       adHeadline: r.adHeadline,
       reminder: toReminder(r, now),
@@ -408,7 +416,7 @@ export async function getCustomerProfile(key: string, actor: SessionUser, now = 
   assertView(actor);
   const [row] = await prisma.$queryRaw<CustomerSqlRow[]>`
     ${CUSTOMER_STATS_SQL}
-    SELECT c.id, c."phoneKey", c.phone, c.name, c.tags, c."servicesElsewhere", c.source, c."adHeadline",
+    SELECT c.id, c."phoneKey", c.phone, c.name, c.tags, c."servicesElsewhere", c.source, c."adHeadline", EXISTS (SELECT 1 FROM "OffersOff" o WHERE o."phoneKey" = c."phoneKey") AS "messagesStopped",
            s.visits, s.first_visit AS "firstVisit", s.last_visit AS "lastVisit", s.spent, s.owes,
            d.id AS "dueId", d.kind AS "dueKind", d.status AS "dueStatus", d.due_on AS "dueOn", d.bought_at AS "dueBoughtAt", d.repl_sent AS "replSent",
            1::bigint AS total
@@ -481,6 +489,7 @@ export async function getCustomerProfile(key: string, actor: SessionUser, now = 
     spent: money ? fromPaise(spentPaise) : null,
     owes: fromPaise(toPaise(row.owes ?? "0")),
     servicesElsewhere: row.servicesElsewhere,
+    messagesStopped: row.messagesStopped,
     source: row.source,
     adHeadline: row.adHeadline,
     reminder: toReminder(row, now),
@@ -541,6 +550,7 @@ export async function markCustomerMessageSent(key: string, kind: "payment" | "mi
   await prisma.$transaction(async (tx) => {
     const c = await tx.customer.findUnique({ where: { phoneKey: key } });
     if (!c) throw new AppError("Customer not found.", "NOT_FOUND");
+    await assertMessagesAllowed(tx, key);
     await tx.customer.update({ where: { id: c.id }, data: kind === "payment" ? { paymentMsgAt: now } : { missYouMsgAt: now } });
     await recordAudit(tx, {
       action: "CUSTOMER_MESSAGE_SENT",

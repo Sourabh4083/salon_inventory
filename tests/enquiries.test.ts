@@ -134,7 +134,7 @@ describe("lists", () => {
     expect(await tabIds("coming")).toEqual(["9000000006"]);
     expect(await tabIds("later")).toEqual(["9000000004"]);
     expect(await tabIds("closed")).toEqual(["9000000007"]);
-    expect(await callsTabCounts(manager)).toEqual({ today: 4, coming: 1, later: 1, closed: 1 });
+    expect(await callsTabCounts(manager)).toEqual({ today: 4, coming: 1, later: 1, nodate: 0, closed: 1 });
   });
 
   it("searches by name or any part of the number", async () => {

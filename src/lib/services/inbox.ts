@@ -6,9 +6,11 @@ import type { SessionUser } from "@/lib/auth/session";
 import { can } from "@/lib/permissions";
 import { phoneKey } from "@/lib/phone";
 import { previewOf, touchChat } from "@/lib/services/whatsapp";
-import { logCall, markVisited, OPEN_STATUSES } from "@/lib/services/enquiries";
-import { endOfDay, startOfDay } from "@/lib/dates";
-import { callLogSchema } from "@/lib/validation/schemas";
+import { assertMessagesAllowed } from "@/lib/services/broadcast-events";
+import { isNoDate, logCall, markVisited, OPEN_STATUSES } from "@/lib/services/enquiries";
+import { startOfDay } from "@/lib/dates";
+import { LEAD_FILTERS, type DayRange, type InboxFilter, type LeadFilter } from "@/lib/inbox-params";
+import { callLogSchema, type CallLogData } from "@/lib/validation/schemas";
 import { adIdsForCampaign } from "@/lib/services/campaigns";
 import { fillTemplate, listTemplates, sendImage, sendTemplate, sendText, uploadMedia, type TemplateInfo } from "@/lib/whatsapp-api";
 
@@ -21,9 +23,6 @@ import { fillTemplate, listTemplates, sendImage, sendTemplate, sendText, uploadM
 /** Meta allows free-form replies for 24 hours after the customer's last message; after that only a template. */
 export const REPLY_WINDOW_MS = 24 * 60 * 60 * 1000;
 
-export const INBOX_FILTERS = ["waiting", "open", "done", "all"] as const;
-export type InboxFilter = (typeof INBOX_FILTERS)[number];
-
 function assertInbox(actor: SessionUser) {
   if (!can(actor.role, "inbox.use")) throw new AppError("You do not have permission to use the WhatsApp inbox.", "FORBIDDEN");
 }
@@ -31,7 +30,14 @@ function assertInbox(actor: SessionUser) {
 /* ---------- List ---------- */
 
 /** Where the customer's lead stands (the same entry the Calls page shows). */
-export type LeadStage = { id: string; status: EnquiryStatus; nextCallOn: string | null; comingOn: string | null };
+export type LeadStage = {
+  id: string;
+  status: EnquiryStatus;
+  nextCallOn: string | null;
+  comingOn: string | null;
+  /** The newest note on it, from the chat or the Calls page. */
+  note: { text: string; byName: string; at: string } | null;
+};
 
 export type ChatRowDTO = {
   id: string;
@@ -54,7 +60,7 @@ export type ChatRowDTO = {
   lead: LeadStage | null;
 };
 
-export type ChatListParams = { filter?: InboxFilter; search?: string; employeeId?: string; campaign?: string; /** Only chats with a message on this day. */ day?: Date | null; page?: number; pageSize?: number };
+export type ChatListParams = { filter?: InboxFilter; search?: string; employeeId?: string; campaign?: string; lead?: LeadFilter | null; /** Only chats with a message in these days. */ range?: DayRange | null; page?: number; pageSize?: number };
 export type ChatPage = { items: ChatRowDTO[]; total: number; page: number; pageSize: number; pageCount: number };
 
 const rowSelect = {
@@ -78,7 +84,7 @@ async function leadStages(keys: string[]): Promise<Map<string, LeadStage>> {
   if (!keys.length) return new Map();
   const rows = await prisma.enquiry.findMany({
     where: { kind: "LEAD", phoneKey: { in: keys } },
-    select: { id: true, phoneKey: true, status: true, nextCallOn: true, comingOn: true, createdAt: true },
+    select: { id: true, phoneKey: true, status: true, nextCallOn: true, comingOn: true, createdAt: true, calls: { where: { note: { not: null } }, orderBy: { calledAt: "desc" }, take: 1, select: { note: true, calledAt: true, calledBy: { select: { name: true } } } } },
     orderBy: { createdAt: "desc" },
   });
   const out = new Map<string, LeadStage>();
@@ -86,7 +92,14 @@ async function leadStages(keys: string[]): Promise<Map<string, LeadStage>> {
     const have = out.get(r.phoneKey);
     // An open entry wins over a newer closed one; otherwise the newest.
     if (have && (OPEN_STATUSES.includes(have.status) || !OPEN_STATUSES.includes(r.status))) continue;
-    out.set(r.phoneKey, { id: r.id, status: r.status, nextCallOn: r.nextCallOn?.toISOString() ?? null, comingOn: r.comingOn?.toISOString() ?? null });
+    const [last] = r.calls;
+    out.set(r.phoneKey, {
+      id: r.id,
+      status: r.status,
+      nextCallOn: r.nextCallOn?.toISOString() ?? null,
+      comingOn: r.comingOn?.toISOString() ?? null,
+      note: last?.note ? { text: last.note, byName: last.calledBy.name, at: last.calledAt.toISOString() } : null,
+    });
   }
   return out;
 }
@@ -117,24 +130,47 @@ async function toRows(rows: Row[]): Promise<ChatRowDTO[]> {
   }));
 }
 
-/** Chats where the customer or the shop wrote something on that day (salon time). Bulk messages don't count. */
-function messagedOn(day: Date): Prisma.ChatWhereInput {
-  return { messages: { some: { broadcastId: null, at: { gte: startOfDay(day), lte: endOfDay(day) } } } };
+/** Chats where the customer or the shop wrote something in those days (salon time). Bulk messages don't count. */
+function messagedIn(range: DayRange): Prisma.ChatWhereInput {
+  return { messages: { some: { broadcastId: null, at: { gte: range.from, lte: range.to } } } };
+}
+
+/** Phone keys per lead filter, by each number's newest open entry (the one its stage chip shows). */
+async function leadFilterKeys(): Promise<Record<LeadFilter, string[]>> {
+  const rows = await prisma.enquiry.findMany({
+    where: { kind: "LEAD", status: { in: OPEN_STATUSES } },
+    distinct: ["phoneKey"],
+    orderBy: [{ phoneKey: "asc" }, { createdAt: "desc" }],
+    select: { phoneKey: true, status: true, comingOn: true },
+  });
+  const out: Record<LeadFilter, string[]> = { followup: [], coming: [], nodate: [] };
+  for (const r of rows) {
+    if (isNoDate(r)) out.nodate.push(r.phoneKey);
+    else if (r.status === "COMING") out.coming.push(r.phoneKey);
+    else if (r.status === "CALL_BACK" || r.status === "NO_ANSWER") out.followup.push(r.phoneKey);
+  }
+  return out;
+}
+
+type ChatScope = { range?: DayRange | null; lead?: LeadFilter | null; campaign?: string };
+
+/** The dates, lead stage and campaign picked above the list; the tabs then split what is left. */
+async function scopeWhere(p: ChatScope): Promise<Prisma.ChatWhereInput[]> {
+  const and: Prisma.ChatWhereInput[] = [];
+  if (p.range) and.push(messagedIn(p.range));
+  if (p.lead) and.push({ customer: { phoneKey: { in: (await leadFilterKeys())[p.lead] } } });
+  if (p.campaign) and.push({ customer: { contacts: { some: { adId: { in: await adIdsForCampaign(p.campaign) } } } } });
+  return and;
 }
 
 export async function listChats(params: ChatListParams, actor: SessionUser): Promise<ChatPage> {
   assertInbox(actor);
   const filter = params.filter ?? "waiting";
-  const and: Prisma.ChatWhereInput[] = [];
+  const and = await scopeWhere(params);
   if (filter === "waiting") and.push({ awaitingSince: { not: null } });
   if (filter === "open") and.push({ status: "OPEN" });
   if (filter === "done") and.push({ status: "DONE" });
-  if (params.day) and.push(messagedOn(params.day));
   if (params.employeeId) and.push({ employees: { some: { id: params.employeeId } } });
-  if (params.campaign) {
-    const adIds = await adIdsForCampaign(params.campaign);
-    and.push({ customer: { contacts: { some: { adId: { in: adIds } } } } });
-  }
   const q = params.search?.trim();
   if (q) {
     const digits = q.replace(/\D/g, "");
@@ -157,9 +193,9 @@ export async function listChats(params: ChatListParams, actor: SessionUser): Pro
   return { items: await toRows(rows), total, page, pageSize, pageCount };
 }
 
-export async function inboxCounts(actor: SessionUser, now = new Date(), day: Date | null = null): Promise<Record<InboxFilter | "late", number>> {
+export async function inboxCounts(actor: SessionUser, now = new Date(), scope: ChatScope = {}): Promise<Record<InboxFilter | "late", number>> {
   assertInbox(actor);
-  const on = day ? messagedOn(day) : {};
+  const on: Prisma.ChatWhereInput = { AND: await scopeWhere(scope) };
   const [waiting, late, open, done, all] = await Promise.all([
     prisma.chat.count({ where: { ...on, awaitingSince: { not: null } } }),
     prisma.chat.count({ where: { ...on, replyDueAt: { lte: now } } }),
@@ -168,6 +204,14 @@ export async function inboxCounts(actor: SessionUser, now = new Date(), day: Dat
     prisma.chat.count({ where: on }),
   ]);
   return { waiting, late, open, done, all };
+}
+
+/** Counts on the Follow up / Coming / No date buttons. */
+export async function leadFilterCounts(actor: SessionUser, scope: Omit<ChatScope, "lead"> = {}): Promise<Record<LeadFilter, number>> {
+  assertInbox(actor);
+  const [keys, on] = await Promise.all([leadFilterKeys(), scopeWhere(scope)]);
+  const counts = await Promise.all(LEAD_FILTERS.map((f) => (keys[f].length ? prisma.chat.count({ where: { AND: [...on, { customer: { phoneKey: { in: keys[f] } } }] } }) : 0)));
+  return Object.fromEntries(LEAD_FILTERS.map((f, i) => [f, counts[i]])) as Record<LeadFilter, number>;
 }
 
 export type InboxAlerts = {
@@ -240,17 +284,17 @@ export type ChatDTO = ChatRowDTO & {
 };
 
 const MESSAGE_LIMIT = 300;
-/** Looking at an older day loads everything since that day, up to this many. */
+/** Looking at older days loads everything since the first of them, up to this many. */
 const DAY_MESSAGE_LIMIT = 2000;
 
-export async function getChat(id: string, actor: SessionUser, now = new Date(), day: Date | null = null): Promise<ChatDTO | null> {
+export async function getChat(id: string, actor: SessionUser, now = new Date(), range: DayRange | null = null): Promise<ChatDTO | null> {
   assertInbox(actor);
   const chat = await prisma.chat.findUnique({
     where: { id },
     select: { ...rowSelect, lastIncomingAt: true, employees: { select: { id: true, name: true }, orderBy: { name: "asc" } } },
   });
   if (!chat) return null;
-  const sinceDay = day ? await prisma.chatMessage.count({ where: { chatId: id, at: { gte: startOfDay(day) } } }) : 0;
+  const sinceDay = range ? await prisma.chatMessage.count({ where: { chatId: id, at: { gte: range.from } } }) : 0;
   const limit = Math.min(DAY_MESSAGE_LIMIT, Math.max(MESSAGE_LIMIT, sinceDay));
   const messages = await prisma.chatMessage.findMany({
     where: { chatId: id },
@@ -410,6 +454,9 @@ export async function inboxTemplates(actor: SessionUser): Promise<TemplateInfo[]
 
 export async function sendTemplateReply(chatId: string, name: string, language: string, values: string[], actor: SessionUser): Promise<ChatMessageDTO> {
   assertInbox(actor);
+  const chat = await prisma.chat.findUnique({ where: { id: chatId }, select: { customer: { select: { phoneKey: true } } } });
+  if (!chat) throw new AppError("Chat not found.", "NOT_FOUND");
+  await assertMessagesAllowed(prisma, chat.customer.phoneKey);
   const template = (await inboxTemplates(actor)).find((t) => t.name === name && t.language === language);
   if (!template) throw new AppError("That template is not approved (or no longer exists) in WhatsApp.", "VALIDATION");
   const filled = template.params.map((_, i) => values[i]?.trim() ?? "");
@@ -439,18 +486,19 @@ async function openLeadFor(chatId: string, actor: SessionUser) {
   });
 }
 
-export type StageChoice = "NO_ANSWER" | "CALL_BACK" | "COMING" | "NOT_INTERESTED";
+export type StageChoice = CallLogData["result"];
 
 /**
  * The result buttons in the chat (after chatting or calling from it): the same entry and rules as
  * "Log call" on Calls. With no open entry yet, one is made, so the number shows on Calls on its day.
  */
-export async function setLeadStage(chatId: string, result: StageChoice, date: string | null, actor: SessionUser): Promise<void> {
+export async function setLeadStage(chatId: string, result: StageChoice, date: string | null, actor: SessionUser, more: { noDate?: boolean; note?: string } = {}): Promise<void> {
   assertInbox(actor);
   if (!can(actor.role, "enquiry.manage")) throw new AppError("You do not have permission to update the call list.", "FORBIDDEN");
-  const needsDate = result === "CALL_BACK" || result === "COMING";
+  const noDate = result === "COMING" && more.noDate === true;
+  const needsDate = result === "CALL_BACK" || (result === "COMING" && !noDate);
   // Check the date before making an entry, so a bad date leaves nothing behind.
-  const check = callLogSchema.safeParse({ enquiryId: "x", result, date: needsDate ? (date ?? undefined) : undefined });
+  const check = callLogSchema.safeParse({ enquiryId: "x", result, date: needsDate ? (date ?? undefined) : undefined, noDate, note: more.note });
   if (!check.success) throw new AppError(check.error.issues[0]?.message ?? "Pick a date.", "VALIDATION");
   if (check.data.date && check.data.date < startOfDay(new Date())) throw new AppError("The date cannot be in the past.", "VALIDATION");
   const lead = await openLeadFor(chatId, actor);

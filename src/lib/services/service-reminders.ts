@@ -1,6 +1,7 @@
 import type { Prisma } from "@/generated/prisma/client";
 import { prisma } from "@/lib/db";
 import { recordAudit } from "@/lib/services/audit";
+import { assertMessagesAllowed } from "@/lib/services/broadcast-events";
 import { LINKABLE_STATUSES, OPEN_STATUSES } from "@/lib/services/enquiries";
 import { addDaysInZone, addMonthsInZone, startOfDayInZone } from "@/lib/timezone";
 import { phoneKey } from "@/lib/phone";
@@ -350,6 +351,7 @@ export async function reminderSendKind(e: { id: string; kind: string }): Promise
  *   replacement, if that comes first);
  * - replacement → one more text 15 days later; after that nothing more for this purchase.
  * Only a reminder that is due today or earlier can be sent, so a double tap does nothing.
+ * Refused for a customer who asked to stop messages; the reminder keeps its date.
  */
 export async function logReminderSent(enquiryId: string, actor: SessionUser, now = new Date()): Promise<{ nextOn: string | null }> {
   if (!can(actor.role, "customer.manage")) throw new AppError("You cannot send customer reminders.", "FORBIDDEN");
@@ -359,6 +361,7 @@ export async function logReminderSent(enquiryId: string, actor: SessionUser, now
     if (!OPEN_STATUSES.includes(e.status)) throw new AppError("This reminder is already closed.");
     const due = reminderDueOn(e);
     if (!due || due > endOfDay(now)) throw new AppError("This reminder is not due yet.");
+    await assertMessagesAllowed(tx, e.phoneKey);
     const who = e.name ? `${e.name} (${e.phone})` : e.phone;
 
     let data: Prisma.EnquiryUpdateInput;

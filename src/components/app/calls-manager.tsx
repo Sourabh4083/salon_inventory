@@ -2,7 +2,7 @@
 
 import { useId, useState, useTransition } from "react";
 import { toast } from "sonner";
-import { BellRing, CalendarCheck, CheckCheck, Repeat, ChevronDown, ChevronUp, LoaderCircle, MessageCircle, MessagesSquare, Pencil, Phone, PhoneCall, PhoneMissed, PhoneOff, Plus, Store } from "lucide-react";
+import { BellRing, CalendarCheck, CheckCheck, Repeat, ChevronDown, ChevronUp, LoaderCircle, MessageCircle, MessagesSquare, Pencil, Phone, PhoneCall, PhoneIncoming, PhoneMissed, PhoneOff, Plus, Store } from "lucide-react";
 import { addNumbersAction, logCallAction, markVisitedAction, updateEnquiryAction } from "@/app/actions/enquiries";
 import type { EnquiryDTO } from "@/lib/services/enquiries";
 import type { CallResult, EnquiryKind, EnquiryStatus } from "@/generated/prisma/enums";
@@ -13,6 +13,7 @@ import { addDaysInZone, startOfDayInZone } from "@/lib/timezone";
 import { phoneKey, telLink, whatsappLink } from "@/lib/phone";
 import { RESULT_TEXT } from "@/lib/enquiry-labels";
 import { SourceChip } from "@/components/app/customers";
+import { NO_DATE_MONTHS } from "@/lib/constants";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -37,6 +38,7 @@ const STATUS_CHIP: Record<EnquiryStatus, { text: string; className: string }> = 
   NO_ANSWER: { text: "No answer", className: "bg-amber-100 text-amber-800 dark:bg-amber-500/10 dark:text-amber-300" },
   CALL_BACK: { text: "Call back", className: "bg-violet-100 text-violet-800 dark:bg-violet-500/10 dark:text-violet-300" },
   COMING: { text: "Coming", className: "bg-emerald-100 text-emerald-800 dark:bg-emerald-500/10 dark:text-emerald-300" },
+  WILL_CALL: { text: "Will call us", className: "bg-teal-100 text-teal-800 dark:bg-teal-500/10 dark:text-teal-300" },
   VISITED: { text: "Visited", className: "bg-emerald-600 text-white dark:bg-emerald-500/30 dark:text-emerald-100" },
   NOT_INTERESTED: { text: "Not interested", className: "bg-muted text-muted-foreground" },
   FINISHED: { text: "Finished", className: "bg-muted text-muted-foreground" },
@@ -110,6 +112,13 @@ function isPast(iso: string | null) {
   return iso !== null && new Date(iso) < startOfDayInZone(new Date());
 }
 
+/** No day given: they wait a month, then it is time to ask again. */
+function noDateLine(e: EnquiryDTO, said: string): { text: string; late?: boolean } {
+  const due = e.nextCallOn !== null && new Date(e.nextCallOn) < addDaysInZone(startOfDayInZone(new Date()), 1);
+  if (due) return { text: `${said} · no date for ${NO_DATE_MONTHS} month, call them`, late: true };
+  return { text: `${said} · no date yet${e.nextCallOn ? `, ask again ${dayInText(e.nextCallOn)}` : ""}` };
+}
+
 /** One line saying where this enquiry stands. */
 function statusLine(e: EnquiryDTO): { text: string; late?: boolean } {
   const tries = e.calls.length;
@@ -121,8 +130,11 @@ function statusLine(e: EnquiryDTO): { text: string; late?: boolean } {
     case "CALL_BACK":
       if (KIND_CHIP[e.kind] && !tries) return { text: `${KIND_CHIP[e.kind]!.due} ${dayInText(e.nextCallOn!)}`, late: isPast(e.nextCallOn) };
       return { text: `Asked to call back ${dayInText(e.nextCallOn!)}`, late: isPast(e.nextCallOn) };
+    case "WILL_CALL":
+      return noDateLine(e, "Said they will call us");
     case "COMING":
-      return isPast(e.comingOn) ? { text: `Said they would come ${dayInText(e.comingOn!)} but did not visit`, late: true } : { text: `Coming ${dayInText(e.comingOn!)}` };
+      if (!e.comingOn) return noDateLine(e, "Said they will come");
+      return isPast(e.comingOn) ? { text: `Said they would come ${dayInText(e.comingOn)} but did not visit`, late: true } : { text: `Coming ${dayInText(e.comingOn)}` };
     case "VISITED":
       return { text: `Visited ${e.visitedAt ? formatDate(e.visitedAt) : ""} · ${e.visitedBillNumber ?? "marked by hand"}` };
     case "NOT_INTERESTED":
@@ -372,7 +384,7 @@ function EnquiryRow({ enquiry: e, onLog, onEdit, onVisited }: { enquiry: Enquiry
                     {c.viaChat ? "From WhatsApp chat: " : ""}
                     {RESULT_TEXT[c.result]}
                   </span>
-                  {c.followUpOn && c.result !== "NOT_INTERESTED" ? <span> · {formatDate(c.followUpOn)}</span> : null}
+                  {c.followUpOn && c.result !== "NOT_INTERESTED" ? <span> · {formatDate(c.followUpOn)}</span> : c.result === "COMING" ? <span> · no date</span> : null}
                   <span className="text-muted-foreground">
                     {" "}
                     — {formatDateTime(c.calledAt)} by {c.calledByName}
@@ -394,8 +406,9 @@ function EnquiryRow({ enquiry: e, onLog, onEdit, onVisited }: { enquiry: Enquiry
 type PhoneResult = Exclude<CallResult, "WHATSAPP_SENT">;
 
 const RESULT_OPTIONS: { value: PhoneResult; label: string; hint: string; icon: React.ComponentType<{ className?: string }> }[] = [
-  { value: "COMING", label: "Coming", hint: "Pick the day", icon: Store },
+  { value: "COMING", label: "Coming", hint: "Pick the day, or no date", icon: Store },
   { value: "CALL_BACK", label: "Call back later", hint: "Pick when", icon: CalendarCheck },
+  { value: "WILL_CALL", label: "Will call us", hint: "No date yet", icon: PhoneIncoming },
   { value: "NO_ANSWER", label: "No answer", hint: "Try again tomorrow", icon: PhoneMissed },
   { value: "NOT_INTERESTED", label: "Not interested", hint: "Close it", icon: PhoneOff },
 ];
@@ -405,6 +418,7 @@ function LogCallForm({ enquiry, close }: { enquiry: EnquiryDTO; close: () => voi
   const today = toDateParam(new Date());
   const [result, setResult] = useState<PhoneResult | null>(null);
   const [date, setDate] = useState(today);
+  const [noDate, setNoDate] = useState(false);
   const [name, setName] = useState(enquiry.name ?? "");
   const [interest, setInterest] = useState(enquiry.interest ?? "");
   const [note, setNote] = useState("");
@@ -428,7 +442,7 @@ function LogCallForm({ enquiry, close }: { enquiry: EnquiryDTO; close: () => voi
     setErrors({});
     setError(null);
     start(async () => {
-      const res = await logCallAction({ enquiryId: enquiry.id, result, date: needsDate ? date : undefined, note, name, interest });
+      const res = await logCallAction({ enquiryId: enquiry.id, result, date: needsDate && !(result === "COMING" && noDate) ? date : undefined, noDate: result === "COMING" && noDate, note, name, interest });
       if (!res.ok) {
         setErrors(res.fieldErrors ?? {});
         setError(res.fieldErrors ? null : res.error);
@@ -469,8 +483,15 @@ function LogCallForm({ enquiry, close }: { enquiry: EnquiryDTO; close: () => voi
       </div>
 
       {needsDate ? (
-        <Field label={result === "COMING" ? "Coming on" : "Call again on"} htmlFor={`${id}-date`} required error={errors.date}>
-          <Input id={`${id}-date`} type="date" className="h-11" value={date} min={today} onChange={(e) => setDate(e.target.value)} />
+        <Field label={result === "COMING" ? "Coming on" : "Call again on"} htmlFor={`${id}-date`} required={result !== "COMING" || !noDate} error={errors.date}>
+          <div className="flex gap-2">
+            <Input id={`${id}-date`} type="date" className="h-11" value={date} min={today} disabled={result === "COMING" && noDate} onChange={(e) => setDate(e.target.value)} />
+            {result === "COMING" ? (
+              <Button type="button" variant={noDate ? "default" : "outline"} className="h-11 shrink-0" aria-pressed={noDate} onClick={() => setNoDate((v) => !v)}>
+                No date yet
+              </Button>
+            ) : null}
+          </div>
         </Field>
       ) : null}
 

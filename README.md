@@ -90,8 +90,9 @@ ledger, money is handled in integer paise, and all permissions are enforced on t
 - **Expenses**: day-to-day spending with amount, description and payment method.
 - **Calls**: new-customer leads (phone numbers from JustDial, WhatsApp or callers), pasted several at a
   time; invalid numbers and numbers already in the list are flagged. Tap to dial or open WhatsApp, log
-  the result (Coming, Call back, No answer, Not interested) with a follow-up date and note. Numbers are
-  sorted into To call today, Coming, Call later and Closed. A lead closes automatically as Visited when a
+  the result (Coming, Call back, Will call us, No answer, Not interested) with a follow-up date and note.
+  Numbers are sorted into To call today, Coming, Call later, No date and Closed. "I will come" without a
+  day and "we will call you" wait under No date; after a month they show in To call today. A lead closes automatically as Visited when a
   bill is made for the same number.
 - **Wig servicing reminders**: selling a product from a Needs servicing category adds a card to Calls,
   due 25 days later. A later bill from the same number (15 or more days on) counts as the servicing
@@ -110,11 +111,19 @@ ledger, money is handled in integer paise, and all permissions are enforced on t
   due, Replacement due, We miss you, Payment reminder; editable in Settings), so staff press Send in
   WhatsApp. Sending a servicing reminder is noted on Calls and the follow-up call moves 2 days on;
   "Send today's reminders" walks through everyone due. WhatsApp chats are kept for good.
+- **WhatsApp chats**: the list and the open chat stay on screen while switching chats; only the messages
+  are fetched, and new ones appear within about 8 seconds. Note what the customer said (with an optional
+  note, shared with Calls). Filter by Waiting / Open / Done, by Follow up / Coming / No date, by campaign,
+  or by dates: tap one day for that day, two days for everything between them.
 - **WhatsApp templates and bulk messages** (Settings → WhatsApp settings, owner): write a message with an
   optional photo, send it to Meta for approval and see when it is approved. An approved offer goes to all
   billed customers, a tag, customers who have not come for 60+ days, WhatsApp chats without a bill, or
   pasted numbers. It sends while the page is open and can be continued later; nobody gets it twice. Every
-  offer has a **Stop offers** button, and staff can turn offers off for a customer.
+  offer has a **Stop offers** button.
+- **STOP**: a customer who taps Stop offers or writes STOP gets nothing more that the shop starts: no bulk
+  messages, templates, servicing or replacement reminders, payment reminders or "we miss you" texts. The
+  server refuses them too. Staff can still type an answer in the chat, call, and send a bill. Only staff can
+  turn messages on again (customer page or chat), when the customer asks for it.
 - **Employees**: staff records, masked Aadhaar number, document uploads (JPG, PNG, WebP or PDF up to
   4 MB, stored in PostgreSQL), monthly salary, salary payment log and cash advances.
 - **Attendance**: a day list (Present, Holiday, Absent; Half day under More) with an All present
@@ -123,7 +132,8 @@ ledger, money is handled in integer paise, and all permissions are enforced on t
 - **Sales Reports** (owner): pick Today, Yesterday, 7 days, 30 days, This month or custom dates. Four
   clickable cards open their own view:
   - **Sales**: products sold, services done, discounts, sales by day and money received.
-  - **Money spent**: stock bought, shop expenses and staff pay (a daily share of each salary).
+  - **Money spent**: cost of products sold or used in the shop, shop expenses and staff pay (a daily share of
+    each salary).
   - **Profit**: Sales − Money spent, with where the money went.
   - **Cash vs Bank**: running balances from the opening amounts the owner counted, with every bill
     payment, expense, order and salary taken from Cash or Bank by its payment method, and a passbook
@@ -162,7 +172,7 @@ ledger, money is handled in integer paise, and all permissions are enforced on t
 | Create bills, open bills, print receipts | ✓ | ✓ |
 | Record payments on pay-later bills | ✓ | ✓ |
 | Send a bill on WhatsApp | ✓ | ✓ |
-| Turn WhatsApp offers on or off for a customer | ✓ | ✓ |
+| Turn WhatsApp messages on or off for a customer | ✓ | ✓ |
 | Make WhatsApp templates, send bulk messages | ✓ | – |
 | Edit or cancel bills, remove payments, turn off a bill link, manage services | ✓ | – |
 | View purchase orders, mark deliveries received | ✓ | ✓ |
@@ -368,7 +378,7 @@ sequences (`product_number_seq`, `bill_number_seq`, `order_number_seq`) created 
 | Billing | `Service`, `Bill`, `BillItem`, `BillPayment`, `OpenBill` |
 | Staff | `Employee`, `EmployeeDocument`, `SalaryPayment`, `EmployeeAdvance`, `Attendance` |
 | Shop | `Expense`, `Enquiry` (leads and servicing reminders), `EnquiryCall` |
-| WhatsApp bulk | `WhatsappTemplate`, `Broadcast`, `BroadcastRecipient`, `OffersOff` (numbers that want no offers) |
+| WhatsApp bulk | `WhatsappTemplate`, `Broadcast`, `BroadcastRecipient`, `OffersOff` (numbers that asked to stop messages) |
 | Money | `CashDeposit`, `OwnerWithdrawal`; opening balances and owner names live on `BusinessSettings` |
 
 ## Business rules
@@ -407,7 +417,8 @@ dashboard counts.
 
 ### Cash and bank
 
-- Profit is Sales − Money spent. Money spent is stock bought, shop expenses and staff pay.
+- Profit is Sales − Money spent. Money spent is the cost of products sold or used in the shop, shop expenses
+  and staff pay. Buying stock does not lower profit until it is sold or used.
 - The Cash and Bank balances start from the opening amounts set by the owner. Bill payments go to Cash
   (Cash) or Bank (UPI, Card); expenses, orders, salaries, advances and owner withdrawals come out by
   their payment method.

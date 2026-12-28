@@ -69,6 +69,8 @@ enum EnquiryStatus {
   FINISHED
   /// Reminders only: stopped because its category no longer needs servicing (Settings).
   STOPPED
+  /// "We will call you": no date given. Asked again after a month (nextCallOn).
+  WILL_CALL
 }
 
 /// Why a number is on the Calls page.
@@ -88,6 +90,8 @@ enum CallResult {
   NOT_INTERESTED
   /// Not a phone call: staff sent the customer a WhatsApp message (servicing/replacement reminder).
   WHATSAPP_SENT
+  /// They will call us when they need it.
+  WILL_CALL
 }
 
 /// How a customer first found the shop (the first contact decides; it never changes by itself).
@@ -615,9 +619,9 @@ model Enquiry {
   phoneKey      String
   interest      String?
   status        EnquiryStatus @default(NEW)
-  /// When to call again (NO_ANSWER, CALL_BACK).
+  /// When to call again (NO_ANSWER, CALL_BACK), or a month on when no date was given (WILL_CALL, COMING without comingOn).
   nextCallOn    DateTime?     @db.Timestamptz(3)
-  /// The day the customer said they will come (COMING).
+  /// The day the customer said they will come (COMING); null when they gave no date.
   comingOn      DateTime?     @db.Timestamptz(3)
   visitedBillId String?
   visitedAt     DateTime?     @db.Timestamptz(3)
@@ -651,7 +655,7 @@ model EnquiryCall {
   enquiryId  String
   result     CallResult
   note       String?
-  /// The date picked with COMING / CALL_BACK, or tomorrow for NO_ANSWER.
+  /// The date picked with COMING / CALL_BACK, or tomorrow for NO_ANSWER; null when no date was given.
   followUpOn DateTime?  @db.Timestamptz(3)
   /// Set from a WhatsApp chat, not a phone call.
   viaChat    Boolean    @default(false)

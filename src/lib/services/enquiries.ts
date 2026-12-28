@@ -7,7 +7,7 @@ import { recordAudit } from "@/lib/services/audit";
 import { endOfDay, startOfDay } from "@/lib/dates";
 import { addDaysInZone, addMonthsInZone } from "@/lib/timezone";
 import { phoneKey } from "@/lib/phone";
-import { PAGE_SIZE, REPLACE_AFTER_MONTHS, SERVICE_EVERY_DAYS } from "@/lib/constants";
+import { NO_DATE_MONTHS, PAGE_SIZE, REPLACE_AFTER_MONTHS, SERVICE_EVERY_DAYS } from "@/lib/constants";
 import type { SessionUser } from "@/lib/auth/session";
 import type { AddNumbersData, CallLogData, EnquiryEditData } from "@/lib/validation/schemas";
 
@@ -17,7 +17,7 @@ import type { AddNumbersData, CallLogData, EnquiryEditData } from "@/lib/validat
  * enquiry closes as VISITED when a bill is made for the same number.
  */
 
-export const OPEN_STATUSES: EnquiryStatus[] = ["NEW", "NO_ANSWER", "CALL_BACK", "COMING"];
+export const OPEN_STATUSES: EnquiryStatus[] = ["NEW", "NO_ANSWER", "CALL_BACK", "COMING", "WILL_CALL"];
 const CLOSED_STATUSES: EnquiryStatus[] = ["VISITED", "NOT_INTERESTED"];
 /**
  * Leads a bill for the same number is counted against: still open, or "not interested"
@@ -25,8 +25,12 @@ const CLOSED_STATUSES: EnquiryStatus[] = ["VISITED", "NOT_INTERESTED"];
  */
 export const LINKABLE_STATUSES: EnquiryStatus[] = [...OPEN_STATUSES, "NOT_INTERESTED"];
 
-export type CallsTab = "today" | "coming" | "later" | "closed";
-export const CALLS_TABS: CallsTab[] = ["today", "coming", "later", "closed"];
+export type CallsTab = "today" | "coming" | "later" | "nodate" | "closed";
+export const CALLS_TABS: CallsTab[] = ["today", "coming", "later", "nodate", "closed"];
+
+/** "I will come" or "we will call you", without a day. */
+export const isNoDate = (e: { status: EnquiryStatus; comingOn: unknown }) => e.status === "WILL_CALL" || (e.status === "COMING" && !e.comingOn);
+const NO_DATE: Prisma.EnquiryWhereInput = { OR: [{ status: "WILL_CALL" }, { status: "COMING", comingOn: null }] };
 
 export type EnquiryCallDTO = {
   id: string;
@@ -128,18 +132,22 @@ function tabWhere(tab: CallsTab, now: Date): Prisma.EnquiryWhereInput {
   const todayEnd = endOfDay(now);
   switch (tab) {
     case "today":
-      // Not called yet, a call-back / retry that is due, or a "coming" day that passed without a visit.
+      // Not called yet, a call-back / retry that is due, a "coming" day that passed without a visit,
+      // or no date given and nothing heard for a month.
       return {
         OR: [
           { status: "NEW" },
           { status: { in: ["NO_ANSWER", "CALL_BACK"] }, nextCallOn: { lte: todayEnd } },
           { status: "COMING", comingOn: { lt: today } },
+          { AND: [NO_DATE, { nextCallOn: { lte: todayEnd } }] },
         ],
       };
     case "coming":
       return { status: "COMING", comingOn: { gte: today } };
     case "later":
       return { status: { in: ["NO_ANSWER", "CALL_BACK"] }, nextCallOn: { gt: todayEnd } };
+    case "nodate":
+      return { AND: [NO_DATE, { nextCallOn: { gt: todayEnd } }] };
     case "closed":
       return { status: { in: CLOSED_STATUSES } };
   }
@@ -167,7 +175,7 @@ function todayOrder(a: EnquiryRow, b: EnquiryRow) {
   const bNew = b.status === "NEW";
   if (aNew !== bNew) return aNew ? -1 : 1;
   if (aNew) return b.createdAt.getTime() - a.createdAt.getTime();
-  const due = (e: EnquiryRow) => (e.status === "COMING" ? e.comingOn : e.nextCallOn)?.getTime() ?? 0;
+  const due = (e: EnquiryRow) => (e.status === "COMING" ? (e.comingOn ?? e.nextCallOn) : e.nextCallOn)?.getTime() ?? 0;
   return due(a) - due(b);
 }
 
@@ -234,7 +242,7 @@ export async function listEnquiries(params: { tab: CallsTab; search?: string; pa
   }
 
   const orderBy: Prisma.EnquiryOrderByWithRelationInput[] =
-    params.tab === "coming" ? [{ comingOn: "asc" }, { createdAt: "asc" }] : params.tab === "later" ? [{ nextCallOn: "asc" }, { createdAt: "asc" }] : [{ updatedAt: "desc" }];
+    params.tab === "coming" ? [{ comingOn: "asc" }, { createdAt: "asc" }] : params.tab === "later" || params.tab === "nodate" ? [{ nextCallOn: "asc" }, { createdAt: "asc" }] : [{ updatedAt: "desc" }];
   const [rows, total] = await Promise.all([
     prisma.enquiry.findMany({ where, orderBy, include: enquiryInclude, skip: (page - 1) * pageSize, take: pageSize }),
     prisma.enquiry.count({ where }),
@@ -313,6 +321,7 @@ export async function updateEnquiry(id: string, input: EnquiryEditData, actor: S
 const RESULT_TEXT: Record<CallResult, string> = {
   COMING: "coming",
   CALL_BACK: "call back later",
+  WILL_CALL: "will call us",
   NO_ANSWER: "no answer",
   NOT_INTERESTED: "not interested",
   WHATSAPP_SENT: "WhatsApp sent",
@@ -323,10 +332,11 @@ export async function logCall(input: CallLogData, actor: SessionUser, now = new 
   const today = startOfDay(now);
   if (input.date && input.date < today) throw new AppError("The date cannot be in the past.");
 
-  const followUpOn = input.result === "NO_ANSWER" ? addDaysInZone(today, 1) : input.result === "NOT_INTERESTED" ? null : input.date;
+  const noDate = input.result === "WILL_CALL" || (input.result === "COMING" && input.noDate);
+  const followUpOn = input.result === "NO_ANSWER" ? addDaysInZone(today, 1) : input.result === "NOT_INTERESTED" || noDate ? null : input.date;
   const data: Prisma.EnquiryUpdateInput = {
     status: input.result,
-    nextCallOn: input.result === "NO_ANSWER" || input.result === "CALL_BACK" ? followUpOn : null,
+    nextCallOn: noDate ? addMonthsInZone(today, NO_DATE_MONTHS) : input.result === "NO_ANSWER" || input.result === "CALL_BACK" ? followUpOn : null,
     comingOn: input.result === "COMING" ? followUpOn : null,
     name: input.name,
     interest: input.interest,
@@ -342,7 +352,7 @@ export async function logCall(input: CallLogData, actor: SessionUser, now = new 
       action: "ENQUIRY_CALL_LOGGED",
       entityType: "Enquiry",
       entityId: existing.id,
-      summary: `${opts.viaChat ? "On WhatsApp with" : "Called"} ${label(enquiry)}: ${RESULT_TEXT[input.result]}`,
+      summary: `${opts.viaChat ? "On WhatsApp with" : "Called"} ${label(enquiry)}: ${RESULT_TEXT[input.result]}${input.result === "COMING" && noDate ? ", no date" : ""}`,
       actorId: actor.id,
     });
     return enquiry;

@@ -322,8 +322,9 @@ export async function broadcastProblems(id: string, actor: SessionUser): Promise
   return prisma.broadcastRecipient.findMany({ where: { broadcastId: id, state: { in: ["FAILED", "UNSURE", "SKIPPED"] } }, select: { id: true, name: true, phone: true, state: true, error: true }, orderBy: [{ state: "asc" }, { name: "asc" }], take: 500 });
 }
 
-/* ---------- Offers on / off ---------- */
+/* ---------- Messages on / off (STOP) ---------- */
 
+/** They asked to stop messages: nothing the shop starts may go to them (see assertMessagesAllowed). */
 export async function offersAreOff(key: string): Promise<boolean> {
   return (await prisma.offersOff.count({ where: { phoneKey: key } })) > 0;
 }
@@ -333,6 +334,6 @@ export async function setOffers(key: string, on: boolean, actor: SessionUser, no
   if (!can(actor.role, "customer.manage")) throw new AppError("You cannot change this.", "FORBIDDEN");
   await prisma.$transaction(async (tx) => {
     const { count } = on ? await tx.offersOff.deleteMany({ where: { phoneKey: key } }) : await tx.offersOff.createMany({ data: [{ phoneKey: key, at: now }], skipDuplicates: true });
-    if (count) await recordAudit(tx, { action: "OFFERS_CHANGED", entityType: "Customer", entityId: key, summary: `Offers on WhatsApp turned ${on ? "on" : "off"} for …${key.slice(-4)}`, actorId: actor.id });
+    if (count) await recordAudit(tx, { action: "OFFERS_CHANGED", entityType: "Customer", entityId: key, summary: `WhatsApp messages turned ${on ? "on" : "off"} for …${key.slice(-4)}`, actorId: actor.id });
   });
 }

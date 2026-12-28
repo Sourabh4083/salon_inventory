@@ -57,6 +57,21 @@ describe("route protection", () => {
     },
   );
 
+  it.each(["/api/inbox/list", "/api/inbox/chat/some-id"])("anonymous visitor gets no chats from %s", async (path) => {
+    const res = await get(path);
+    expect(res.status).toBe(307);
+    expect(res.headers.get("location")).toContain("/login");
+    // A cookie with a valid signature but no such user passes the proxy, not the route.
+    expect((await get(path, await tokenFor("no-such-user", "MANAGER"))).status).toBe(401);
+  });
+
+  it("a signed-in manager reads the chat list; an unknown chat is not found", async () => {
+    const list = await get("/api/inbox/list", managerToken);
+    expect(list.status).toBe(200);
+    expect(await list.json()).toMatchObject({ items: expect.any(Array), counts: expect.any(Object), leads: expect.any(Object) });
+    expect((await get("/api/inbox/chat/no-such-chat", managerToken)).status).toBe(404);
+  });
+
   it("a forged / invalid session cookie is rejected", async () => {
     const res = await get("/dashboard", "not-a-real-token");
     expect([302, 307]).toContain(res.status);

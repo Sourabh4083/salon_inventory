@@ -4,13 +4,13 @@ import { useId, useState, useTransition } from "react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { toast } from "sonner";
-import { BellRing, Cake, CheckCircle2, LoaderCircle, Megaphone, MessageCircle, Pencil, Receipt, Repeat, Send, Trash2, UserRound } from "lucide-react";
+import { BellOff, BellRing, Cake, CheckCircle2, LoaderCircle, Megaphone, MessageCircle, Pencil, Receipt, Repeat, Send, Trash2, UserRound } from "lucide-react";
 import { customerMessageSentAction, deleteCustomerAction, reminderSentAction, updateCustomerAction } from "@/app/actions/customers";
 import { setOffersAction } from "@/app/actions/broadcasts";
 import type { CustomerProfileDTO, CustomerReminderDTO, CustomerRowDTO } from "@/lib/services/customers";
 import { LOST_AFTER_DAYS, SOURCE_CHIP, SOURCE_LABEL } from "@/lib/customer-labels";
 import type { LeadSource } from "@/generated/prisma/enums";
-import { MESSAGE_LABEL, fillMessage, whatsappMessageLink, type MessageTemplates } from "@/lib/customer-messages";
+import { MESSAGE_LABEL, STOPPED_TEXT, fillMessage, whatsappMessageLink, type MessageTemplates } from "@/lib/customer-messages";
 import { formatDate, formatMoney } from "@/lib/format";
 import { toDateParam } from "@/lib/dates";
 import { addDaysInZone, startOfDayInZone } from "@/lib/timezone";
@@ -101,6 +101,33 @@ function ReminderLine({ c, className }: { c: { reminder: CustomerReminderDTO | n
   );
 }
 
+/** Takes the place of the send buttons once a customer has written STOP. */
+function StoppedNote({ className }: { className?: string }) {
+  return (
+    <p className={cn("flex items-center gap-1.5 text-xs font-medium text-muted-foreground", className)}>
+      <BellOff className="size-3.5 shrink-0" /> {STOPPED_TEXT}
+    </p>
+  );
+}
+
+/**
+ * Opens WhatsApp only once the server has agreed (the customer may have written STOP since the
+ * page was loaded). The window is opened first: one opened after an await is blocked as a popup.
+ */
+async function openWhatsappAfter<T extends { ok: boolean }>(url: string, check: () => Promise<T>): Promise<T> {
+  const win = window.open("", "_blank");
+  try {
+    const res = await check();
+    if (!res.ok) win?.close();
+    else if (win) win.location.href = url;
+    else window.location.href = url;
+    return res;
+  } catch (err) {
+    win?.close();
+    throw err;
+  }
+}
+
 /**
  * Opens WhatsApp with the reminder text typed (staff press Send there; the app sends nothing)
  * and notes it as sent, which moves the reminder on to its next date.
@@ -110,9 +137,10 @@ function ReminderSendButton({ c, r, ctx, className }: { c: { name: string | null
   const [pending, start] = useTransition();
   const onClick = () =>
     start(async () => {
-      const res = await reminderSentAction(r.enquiryId);
+      const res = await openWhatsappAfter(whatsappMessageLink(c.phone, reminderText(c, r, ctx)), () => reminderSentAction(r.enquiryId));
       if (!res.ok) {
         toast.error(res.error);
+        router.refresh();
         return;
       }
       toast.success("Noted: reminder sent", {
@@ -124,7 +152,8 @@ function ReminderSendButton({ c, r, ctx, className }: { c: { name: string | null
     <Button
       size="lg"
       className={cn("h-11 bg-emerald-600 text-white hover:bg-emerald-700", className)}
-      render={<a href={whatsappMessageLink(c.phone, reminderText(c, r, ctx))} target="_blank" rel="noreferrer" onClick={onClick} />}
+      onClick={onClick}
+      disabled={pending}
     >
       {pending ? <LoaderCircle className="animate-spin" /> : <Send />} Send on WhatsApp
     </Button>
@@ -182,9 +211,10 @@ export function CustomerList({ customers, ctx, emptyText }: { customers: Custome
             </p>
             {Number(c.owes) > 0 ? <p className="text-xs font-medium text-destructive">Owes {formatMoney(c.owes, ctx.currencySymbol)}</p> : null}
             <ReminderLine c={c} />
+            {c.messagesStopped ? <StoppedNote /> : null}
           </div>
           <div className="flex shrink-0 flex-wrap items-center gap-2">
-            {c.reminder?.isDue ? <ReminderSendButton c={c} r={c.reminder} ctx={ctx} /> : null}
+            {c.reminder?.isDue && !c.messagesStopped ? <ReminderSendButton c={c} r={c.reminder} ctx={ctx} /> : null}
             <Button size="icon-lg" variant="ghost" className="size-11 text-muted-foreground" render={<Link href={`/customers/${c.phoneKey}`} />} aria-label="Open customer page">
               <UserRound />
             </Button>
@@ -358,8 +388,8 @@ export function CustomerActions({ customer: c, tagSuggestions, canEdit, canDelet
   );
 }
 
-/** Off = bulk messages (offers, events) skip this customer. */
-export function OffersSwitch({ phoneKey, on, canEdit }: { phoneKey: string; on: boolean; canEdit: boolean }) {
+/** Off = nothing the shop starts goes to this customer (they wrote STOP, or staff switched it off). */
+export function MessagesSwitch({ phoneKey, on, canEdit }: { phoneKey: string; on: boolean; canEdit: boolean }) {
   const router = useRouter();
   const [pending, start] = useTransition();
   const id = useId();
@@ -367,15 +397,15 @@ export function OffersSwitch({ phoneKey, on, canEdit }: { phoneKey: string; on: 
     start(async () => {
       const res = await setOffersAction(phoneKey, next);
       if (!res.ok) return void toast.error(res.error);
-      toast.success(next ? "Offers on" : "Offers off: bulk messages skip them");
+      toast.success(next ? "Messages on" : "Messages off: no offers, templates or reminders");
       router.refresh();
     });
   return (
     <label htmlFor={id} className="flex cursor-pointer items-start gap-3 rounded-2xl border bg-card p-4 shadow-xs">
       <Switch id={id} checked={on} onCheckedChange={change} disabled={!canEdit || pending} className="mt-0.5" />
       <span className="space-y-0.5">
-        <span className="block text-sm font-medium">Offers on WhatsApp</span>
-        <span className="block text-xs text-muted-foreground">{on ? "Included in bulk messages." : "Wants no offers: bulk messages skip them. Bills and reminders still go."}</span>
+        <span className="block text-sm font-medium">Messages on WhatsApp</span>
+        <span className="block text-xs text-muted-foreground">{on ? "Gets offers, reminders and templates." : "Asked to stop messages: no offers, reminders or templates. Turn on only if they ask for it. Bills can still be sent."}</span>
       </span>
     </label>
   );
@@ -387,9 +417,9 @@ function OtherMessage({ c, kind, text, lastSentAt, canSend }: { c: CustomerProfi
   const [pending, start] = useTransition();
   const onClick = () =>
     start(async () => {
-      const res = await customerMessageSentAction(c.phoneKey, kind);
+      const res = await openWhatsappAfter(whatsappMessageLink(c.phone, text), () => customerMessageSentAction(c.phoneKey, kind));
       if (!res.ok) toast.error(res.error);
-      else router.refresh();
+      router.refresh();
     });
   return (
     <div className="space-y-2 border-t pt-3">
@@ -397,7 +427,7 @@ function OtherMessage({ c, kind, text, lastSentAt, canSend }: { c: CustomerProfi
       <p className="rounded-xl bg-muted/60 px-3 py-2.5 text-sm whitespace-pre-line">{text}</p>
       <div className="flex flex-wrap items-center gap-3">
         {canSend ? (
-          <Button size="lg" variant="outline" className="h-11 text-emerald-700 dark:text-emerald-400" render={<a href={whatsappMessageLink(c.phone, text)} target="_blank" rel="noreferrer" onClick={onClick} />}>
+          <Button size="lg" variant="outline" className="h-11 text-emerald-700 dark:text-emerald-400" onClick={onClick} disabled={pending}>
             {pending ? <LoaderCircle className="animate-spin" /> : <MessageCircle />} Open WhatsApp with this text
           </Button>
         ) : null}
@@ -409,7 +439,8 @@ function OtherMessage({ c, kind, text, lastSentAt, canSend }: { c: CustomerProfi
 
 /**
  * WhatsApp box on the customer page: the servicing / replacement reminder (sent once, on its
- * day), then the payment-due and we-miss-you texts when they apply.
+ * day), then the payment-due and we-miss-you texts when they apply. After STOP only the
+ * reminder's date is left.
  */
 export function CustomerMessages({ customer: c, ctx, canSend }: { customer: CustomerProfileDTO; ctx: MessageContext; canSend: boolean }) {
   const r = c.reminder;
@@ -423,7 +454,7 @@ export function CustomerMessages({ customer: c, ctx, canSend }: { customer: Cust
       {r ? (
         <div className="space-y-2">
           <ReminderLine c={c} className="text-sm" />
-          {r.isDue ? (
+          {c.messagesStopped ? null : r.isDue ? (
             <>
               <p className="rounded-xl bg-muted/60 px-3 py-2.5 text-sm whitespace-pre-line">{reminderText(c, r, ctx)}</p>
               {canSend ? <ReminderSendButton c={c} r={r} ctx={ctx} /> : null}
@@ -437,7 +468,8 @@ export function CustomerMessages({ customer: c, ctx, canSend }: { customer: Cust
           {c.servicesElsewhere ? "Gets servicing done elsewhere." : "No servicing reminders: they have not bought a product that needs servicing."}
         </p>
       )}
-      {owes ? (
+      {c.messagesStopped ? <StoppedNote className="text-sm" /> : null}
+      {owes && !c.messagesStopped ? (
         <OtherMessage
           c={c}
           kind="payment"
@@ -446,8 +478,8 @@ export function CustomerMessages({ customer: c, ctx, canSend }: { customer: Cust
           text={fillMessage(ctx.templates.payment, { name: c.name, amount: c.owes, shop: ctx.shop, currencySymbol: ctx.currencySymbol })}
         />
       ) : null}
-      {lost ? <OtherMessage c={c} kind="missYou" canSend={canSend} lastSentAt={c.missYouMsgAt} text={fillMessage(ctx.templates.missYou, { name: c.name, shop: ctx.shop })} /> : null}
-      <p className="text-xs text-muted-foreground">WhatsApp opens with the text typed: check it and press Send. The owner can change these texts in Settings.</p>
+      {lost && !c.messagesStopped ? <OtherMessage c={c} kind="missYou" canSend={canSend} lastSentAt={c.missYouMsgAt} text={fillMessage(ctx.templates.missYou, { name: c.name, shop: ctx.shop })} /> : null}
+      {c.messagesStopped ? null : <p className="text-xs text-muted-foreground">WhatsApp opens with the text typed: check it and press Send. The owner can change these texts in Settings.</p>}
     </section>
   );
 }

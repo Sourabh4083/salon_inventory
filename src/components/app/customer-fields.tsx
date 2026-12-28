@@ -222,7 +222,7 @@ export function CustomerFields({
 /** "Came after our call": the lead on the Calls page this number belongs to, and what they said last. */
 function CalledLeadNote({ lead, nameEmpty, onUseName }: { lead: CalledLeadDTO; nameEmpty: boolean; onUseName: (v: string) => void }) {
   const last = lead.lastCall;
-  const said = last ? `${RESULT_TEXT[last.result]}${last.followUpOn && (last.result === "COMING" || last.result === "CALL_BACK") ? ` on ${formatDate(last.followUpOn)}` : ""}` : null;
+  const said = last ? `${RESULT_TEXT[last.result]}${last.followUpOn && (last.result === "COMING" || last.result === "CALL_BACK") ? ` on ${formatDate(last.followUpOn)}` : last.result === "COMING" ? ", no date" : ""}` : null;
   return (
     <div role="status" className="rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-2.5 text-sm text-emerald-950 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-100">
       <p className="flex items-center gap-2 font-semibold">

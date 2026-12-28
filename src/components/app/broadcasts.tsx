@@ -10,7 +10,7 @@ import type { Audience, AudienceInput, AudienceKind, BroadcastDTO, BulkTemplate,
 import { LOST_AFTER_DAYS } from "@/lib/customer-labels";
 import { formatDateTime } from "@/lib/format";
 import { cn } from "@/lib/utils";
-import { InboxAutoRefresh } from "@/components/app/inbox";
+import { AutoRefresh } from "@/components/app/auto-refresh";
 import { MessagePreview } from "@/components/app/whatsapp-templates";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -94,7 +94,7 @@ export function BulkComposer({ templates, error, tags, limit }: { templates: Bul
     return (audience?.people ?? []).filter((p) => !q || p.name?.toLowerCase().includes(q) || (digits.length >= 3 && p.phoneKey.includes(digits)));
   }, [audience, query]);
   const skipped = audience?.skipped;
-  const notes = skipped ? [skipped.offersOff ? `${skipped.offersOff} want no offers` : "", skipped.invalid ? `${skipped.invalid} not a valid number` : "", skipped.duplicate ? `${skipped.duplicate} twice in the list` : ""].filter(Boolean) : [];
+  const notes = skipped ? [skipped.offersOff ? `${skipped.offersOff} asked to stop messages` : "", skipped.invalid ? `${skipped.invalid} not a valid number` : "", skipped.duplicate ? `${skipped.duplicate} twice in the list` : ""].filter(Boolean) : [];
 
   return (
     <section className="space-y-5 rounded-2xl border bg-card p-5 shadow-xs sm:p-6">
@@ -388,7 +388,7 @@ export function BroadcastView({ broadcast, problems, startNow }: { broadcast: Br
   return (
     <>
       {/* Delivered and read arrive later, from the customers' phones. */}
-      {!running ? <InboxAutoRefresh seconds={15} /> : null}
+      {!running ? <AutoRefresh seconds={15} /> : null}
       <section className="space-y-4 rounded-2xl border bg-card p-5 shadow-xs sm:p-6">
         <div>
           <h2 className="flex flex-wrap items-center gap-2 font-heading text-lg">
