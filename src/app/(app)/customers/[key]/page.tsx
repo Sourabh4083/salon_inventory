@@ -12,8 +12,7 @@ import { RESULT_TEXT } from "@/lib/enquiry-labels";
 import { formatDate, formatDateTime, formatMoney } from "@/lib/format";
 import { PageHeader } from "@/components/app/page-header";
 import { chatIdForPhone } from "@/lib/services/inbox";
-import { offersAreOff } from "@/lib/services/broadcasts";
-import { BirthdayNote, CustomerActions, CustomerMessages, NewBillButton, OffersSwitch, SourceChip } from "@/components/app/customers";
+import { BirthdayNote, CustomerActions, CustomerMessages, MessagesSwitch, NewBillButton, SourceChip } from "@/components/app/customers";
 import { Button } from "@/components/ui/button";
 
 export const metadata: Metadata = { title: "Customer" };
@@ -77,13 +76,12 @@ export default async function CustomerPage({ params }: { params: Promise<{ key: 
   const key = phoneKey((await params).key);
   if (!key) notFound();
   await rollOverDueReplacements();
-  const [customer, tags, messages, settings, chatId, offersOff] = await Promise.all([
+  const [customer, tags, messages, settings, chatId] = await Promise.all([
     getCustomerProfile(key, user),
     listCustomerTags(),
     getMessageTemplates(),
     getSettings(),
     can(user.role, "inbox.use") ? chatIdForPhone(key) : Promise.resolve(null),
-    offersAreOff(key),
   ]);
   if (!customer) notFound();
   const sym = settings.currencySymbol;
@@ -180,7 +178,7 @@ export default async function CustomerPage({ params }: { params: Promise<{ key: 
 
         <div className="space-y-5">
           <CustomerMessages customer={customer} ctx={ctx} canSend={can(user.role, "customer.manage")} />
-          <OffersSwitch phoneKey={customer.phoneKey} on={!offersOff} canEdit={can(user.role, "customer.manage")} />
+          <MessagesSwitch phoneKey={customer.phoneKey} on={!customer.messagesStopped} canEdit={can(user.role, "customer.manage")} />
         </div>
       </div>
     </div>

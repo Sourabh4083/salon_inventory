@@ -4,6 +4,7 @@ import { createProduct, setCategoryNeedsService } from "@/lib/services/products"
 import { createBill } from "@/lib/services/billing";
 import { countDueCustomers, deleteCustomer, getCustomerProfile, listCustomers, markCustomerMessageSent, updateCustomer } from "@/lib/services/customers";
 import { logReminderSent } from "@/lib/services/service-reminders";
+import { setOffers } from "@/lib/services/broadcasts";
 import { addNumbers, rollOverDueReplacements } from "@/lib/services/enquiries";
 import { DEFAULT_MESSAGES, fillMessage } from "@/lib/customer-messages";
 import { addNumbersSchema, billCreateSchema, customerEditSchema, productCreateSchema } from "@/lib/validation/schemas";
@@ -212,6 +213,42 @@ describe("payment and we-miss-you texts", () => {
     const p = await profile();
     expect(p.paymentMsgAt).not.toBeNull();
     expect(p.missYouMsgAt).not.toBeNull();
+  });
+});
+
+describe("a customer who asked to stop messages", () => {
+  it("gets no reminder: out of the Due list, refused by the server, date kept until messages are on again", async () => {
+    await sell(wigId);
+    await passDays(25);
+    const { enquiryId, dueOn } = (await profile()).reminder!;
+    await setOffers(KEY, false, manager);
+    expect(await due()).toHaveLength(0);
+    expect(await countDueCustomers(manager)).toBe(0);
+    await expect(logReminderSent(enquiryId, manager)).rejects.toThrow(/asked to stop messages/);
+    expect(await prisma.enquiryCall.count()).toBe(0);
+    expect((await listCustomers({}, manager)).items).toMatchObject([{ messagesStopped: true, reminder: { isDue: true, dueOn } }]);
+
+    await setOffers(KEY, true, manager);
+    expect(await due()).toMatchObject([{ messagesStopped: false }]);
+    await logReminderSent(enquiryId, manager);
+  });
+
+  it("gets no replacement reminder", async () => {
+    await sell(wigId);
+    await passDays(280);
+    await rollOverDueReplacements();
+    const { enquiryId, kind } = (await profile()).reminder!;
+    expect(kind).toBe("REPLACE");
+    await setOffers(KEY, false, manager);
+    expect(await due()).toHaveLength(0);
+    await expect(logReminderSent(enquiryId, manager)).rejects.toThrow(/asked to stop messages/);
+  });
+
+  it.each(["payment", "missYou"] as const)("gets no %s text", async (kind) => {
+    await sell(glueId);
+    await setOffers(KEY, false, manager);
+    await expect(markCustomerMessageSent(KEY, kind, manager)).rejects.toThrow(/asked to stop messages/);
+    expect(await profile()).toMatchObject({ messagesStopped: true, paymentMsgAt: null, missYouMsgAt: null });
   });
 });
 

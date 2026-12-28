@@ -99,7 +99,7 @@ export async function stopBroadcastAction(broadcastId: string): Promise<ActionRe
   }
 }
 
-/** Staff: this customer wants (no) offers. */
+/** Staff: this customer wants (no) messages from the shop. */
 export async function setOffersAction(phone: string, on: boolean): Promise<ActionResult> {
   try {
     const user = await requirePermission("customer.manage");
@@ -107,7 +107,6 @@ export async function setOffersAction(phone: string, on: boolean): Promise<Actio
     if (!key) return { ok: false, error: "Customer not found.", code: "NOT_FOUND" };
     await setOffers(key, on === true, user);
     revalidatePath("/customers", "layout");
-    revalidatePath("/inbox", "layout");
     return { ok: true, data: undefined };
   } catch (err) {
     return toActionError(err);

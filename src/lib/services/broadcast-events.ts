@@ -2,6 +2,8 @@ import { prisma } from "@/lib/db";
 import type { Prisma } from "@/generated/prisma/client";
 import type { BroadcastState, ChatMessageStatus } from "@/generated/prisma/enums";
 import type { StatusUpdate } from "@/lib/whatsapp-webhook";
+import { AppError } from "@/lib/errors";
+import { STOPPED_TEXT } from "@/lib/customer-messages";
 
 /** What Meta's webhook means for bulk messages: receipts, "Stop offers", and answers from people without a chat. */
 
@@ -21,6 +23,14 @@ export const OPTED_OUT_CODE = 131050;
 export async function turnOffersOff(tx: Tx, phoneKey: string, at: Date): Promise<void> {
   const last = await tx.broadcastRecipient.findFirst({ where: { phoneKey, sentAt: { not: null, lte: new Date(at.getTime() + 60_000) } }, orderBy: { sentAt: "desc" }, select: { broadcastId: true } });
   await tx.offersOff.createMany({ data: [{ phoneKey, at, broadcastId: last?.broadcastId }], skipDuplicates: true });
+}
+
+/**
+ * STOP covers every message the shop starts: bulk messages, templates, reminders, payment-due and
+ * we-miss-you texts. Typed answers in the chat stay possible.
+ */
+export async function assertMessagesAllowed(db: Pick<Tx, "offersOff">, phoneKey: string | null): Promise<void> {
+  if (phoneKey && (await db.offersOff.count({ where: { phoneKey } }))) throw new AppError(STOPPED_TEXT, "VALIDATION");
 }
 
 const CHAT_STATUS: Partial<Record<BroadcastState, ChatMessageStatus>> = { SENT: "SENT", DELIVERED: "DELIVERED", READ: "READ", FAILED: "FAILED" };

@@ -17,7 +17,7 @@ import {
 } from "@/lib/services/inbox";
 import { fillTemplate, toTemplateInfo } from "@/lib/whatsapp-api";
 import { can } from "@/lib/permissions";
-import { parseDateParam } from "@/lib/dates";
+import { readRange } from "@/lib/inbox-params";
 import { seedBasics } from "./helpers";
 import type { SessionUser } from "@/lib/auth/session";
 
@@ -188,16 +188,17 @@ describe("chats", () => {
     expect((await listChats({ filter: "all", search: "nobody" }, manager)).total).toBe(0);
   });
 
-  it("the list and its counts can show one day's chats, by the salon's midnight", async () => {
+  it("the list and its counts can show one day's or several days' chats, by the salon's midnight", async () => {
     await deliver(incoming("m1", "Late night", new Date("2026-12-10T23:30:00+05:30")));
     await deliver(incoming("m2", "Later", new Date("2026-12-12T00:10:00+05:30")));
-    const day = (d: string) => parseDateParam(d)!;
-    const total = async (d: string) => (await listChats({ filter: "all", day: day(d) }, manager)).total;
+    const total = async (from: string, to = from) => (await listChats({ filter: "all", range: readRange({ from, to }) }, manager)).total;
     // Found on every day they wrote, not only the last one.
     expect([await total("2026-12-10"), await total("2026-12-11"), await total("2026-12-12")]).toEqual([1, 0, 1]);
-    expect((await listChats({ filter: "done", day: day("2026-12-10") }, manager)).total).toBe(0);
-    expect(await inboxCounts(manager, new Date(), day("2026-12-10"))).toMatchObject({ waiting: 1, open: 1, done: 0, all: 1 });
-    expect(await inboxCounts(manager, new Date(), day("2026-12-11"))).toEqual({ waiting: 0, late: 0, open: 0, done: 0, all: 0 });
+    // A range takes in both end days.
+    expect([await total("2026-12-08", "2026-12-10"), await total("2026-12-12", "2026-12-14"), await total("2026-12-11", "2026-12-11"), await total("2026-12-13", "2026-12-20")]).toEqual([1, 1, 0, 0]);
+    expect((await listChats({ filter: "done", range: readRange({ from: "2026-12-10" }) }, manager)).total).toBe(0);
+    expect(await inboxCounts(manager, new Date(), { range: readRange({ from: "2026-12-10" }) })).toMatchObject({ waiting: 1, open: 1, done: 0, all: 1 });
+    expect(await inboxCounts(manager, new Date(), { range: readRange({ from: "2026-12-11" }) })).toEqual({ waiting: 0, late: 0, open: 0, done: 0, all: 0 });
   });
 
   it("opening a chat on an older day loads back to that day, even past the usual limit", async () => {
@@ -208,7 +209,7 @@ describe("chats", () => {
       data: Array.from({ length: 320 }, (_, i) => ({ chatId: id, waMessageId: `x${i}`, direction: "IN" as const, origin: "CUSTOMER" as const, type: "text", text: `n${i}`, status: "RECEIVED" as const, at: new Date(start + i * 1000) })),
     });
     expect((await getChat(id, manager))!.messages).toHaveLength(300);
-    expect((await getChat(id, manager, new Date(), parseDateParam("2026-12-01")))!.messages[0].text).toBe("First");
+    expect((await getChat(id, manager, new Date(), readRange({ from: "2026-12-01" })))!.messages[0].text).toBe("First");
   });
 
   it("employee chips are labels; several allowed, and the list can show one employee's chats", async () => {
@@ -259,6 +260,22 @@ describe("replying", () => {
     const out = await prisma.chatMessage.findFirstOrThrow({ where: { direction: "OUT" } });
     expect(out).toMatchObject({ status: "FAILED", text: "Hello" });
     expect(out.error).toMatch(/allowed list/);
+  });
+
+  it("after STOP: no template, also when they write again; a typed answer still goes", async () => {
+    const calls = fakeMeta((url) =>
+      url.includes("message_templates")
+        ? Response.json({ data: [{ name: "hello", language: "en", status: "APPROVED", category: "UTILITY", components: [{ type: "BODY", text: "Hello from the shop" }] }] })
+        : undefined,
+    );
+    await deliver(incoming("m1", "STOP"));
+    const { id } = await chatOf();
+    await expect(sendTemplateReply(id, "hello", "en", [], manager)).rejects.toThrow(/asked to stop messages/);
+    await deliver(incoming("m2", "What is the price?"));
+    await expect(sendTemplateReply(id, "hello", "en", [], manager)).rejects.toThrow(/asked to stop messages/);
+    expect(calls.filter((c) => c.url.endsWith("/messages"))).toHaveLength(0);
+    await sendReply(id, "It is 6,500", manager);
+    expect(calls.filter((c) => c.url.endsWith("/messages"))).toHaveLength(1);
   });
 
   it("sends an approved template with its blanks filled", async () => {

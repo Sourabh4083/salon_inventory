@@ -4,6 +4,8 @@ import { prisma } from "@/lib/db";
 import type { SessionUser } from "@/lib/auth/session";
 import { broadcastProblems, bulkTemplates, findAudience, listBroadcasts, offersAreOff, resumeBroadcast, sendLimit, sendNextBatch, setOffers, startBroadcast, stopBroadcast, type AudienceInput } from "@/lib/services/broadcasts";
 import { addTemplate, listTemplateRows, removeTemplate } from "@/lib/services/whatsapp-templates";
+import { readRange } from "@/lib/inbox-params";
+import { toDateParam } from "@/lib/dates";
 import { getChat, inboxCounts, inboxTemplates, listChats, sendTemplateReply, waNumber } from "@/lib/services/inbox";
 import { saveWebhookEvents } from "@/lib/services/whatsapp";
 import { parseWebhookEvents } from "@/lib/whatsapp-webhook";
@@ -320,7 +322,7 @@ describe("afterwards", () => {
     const after = await prisma.chat.findFirstOrThrow();
     expect(after).toMatchObject({ lastMessageAt: before.lastMessageAt, lastMessagePreview: "Are you open?", awaitingSince: before.awaitingSince, unreadCount: 1 });
     expect(await inboxCounts(owner)).toMatchObject({ waiting: 1 });
-    expect((await listChats({ filter: "all", day: new Date() }, owner)).total).toBe(0);
+    expect((await listChats({ filter: "all", range: readRange({ from: toDateParam(new Date()) }) }, owner)).total).toBe(0);
     expect((await getChat(before.id, owner))!.messages.map((m) => [m.direction, m.text])).toEqual([["IN", "Are you open?"], ["OUT", expect.stringMatching(/^Hi Asha, 20% off/)]]);
   });
 

@@ -8,6 +8,9 @@ import { formatDate, formatMoney } from "@/lib/format";
  * Plain symbols only: emoji came out as boxes on the salon's tablet through wa.me links.
  */
 
+/** Shown instead of the send buttons, and answered by the server, once a customer has written STOP. */
+export const STOPPED_TEXT = "This customer asked to stop messages.";
+
 export const MESSAGE_KINDS = ["service", "replace", "replaceAgain", "payment", "missYou"] as const;
 export type MessageKind = (typeof MESSAGE_KINDS)[number];
 export type MessageTemplates = Record<MessageKind, string>;

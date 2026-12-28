@@ -9,7 +9,7 @@ import type { TemplateRowDTO } from "@/lib/services/whatsapp-templates";
 import { checkTemplateText, TEMPLATE_TEXT_MAX } from "@/lib/template-text";
 import { shrinkPhoto } from "@/lib/shrink-photo";
 import { cn } from "@/lib/utils";
-import { InboxAutoRefresh } from "@/components/app/inbox";
+import { AutoRefresh } from "@/components/app/auto-refresh";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -181,7 +181,7 @@ export function WhatsappTemplates({ connected, rows, error, shop }: { connected:
 
   return (
     <section className="space-y-4 rounded-2xl border bg-card p-5 shadow-xs sm:p-6">
-      {rows.some((r) => r.status === "WAITING") && !draft ? <InboxAutoRefresh seconds={30} /> : null}
+      {rows.some((r) => r.status === "WAITING") && !draft ? <AutoRefresh seconds={30} /> : null}
       <div>
         <h2 className="flex items-center gap-2 font-heading text-lg">
           <FileText className="size-4.5 text-emerald-600" /> Message templates

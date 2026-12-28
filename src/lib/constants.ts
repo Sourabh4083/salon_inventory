@@ -61,6 +61,8 @@ export const SHOP_REVIEW_URL = "https://g.page/r/CcFmm7C2s21LEBE/review";
 
 /** A product that needs servicing brings the customer back this many days after buying or the last servicing. */
 export const SERVICE_EVERY_DAYS = 25;
+/** "I will come" / "we will call you" without a date: back on To call today after this long. */
+export const NO_DATE_MONTHS = 1;
 /** ...and is due for replacement this many months after it was bought. */
 export const REPLACE_AFTER_MONTHS = 9;
 /** The second (last) replacement message is due this many days after the first was sent. */

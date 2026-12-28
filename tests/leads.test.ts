@@ -1,10 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { prisma } from "@/lib/db";
 import { replyDue, shopMinutesBetween, type ShopHours } from "@/lib/shop-hours";
-import { zonedDate } from "@/lib/timezone";
+import { addDaysInZone, addMonthsInZone, startOfDayInZone, zonedDate } from "@/lib/timezone";
+import { toDateParam } from "@/lib/dates";
+import { phoneKey } from "@/lib/phone";
+import { readRange, type LeadFilter } from "@/lib/inbox-params";
+import { callsTabCounts, listEnquiries } from "@/lib/services/enquiries";
 import { parseWebhookEvents } from "@/lib/whatsapp-webhook";
 import { saveWebhookEvents } from "@/lib/services/whatsapp";
-import { clearWaiting, getChat, inboxAlerts, listChats, markChatVisited, sendReply, setChatStatus, setLeadStage } from "@/lib/services/inbox";
+import { clearWaiting, getChat, inboxAlerts, inboxCounts, leadFilterCounts, listChats, markChatVisited, sendReply, setChatStatus, setLeadStage, type StageChoice } from "@/lib/services/inbox";
 import { getCampaignDetail, getCampaignReport } from "@/lib/services/campaigns";
 import { buildLeadSummary, sendLeadSummary } from "@/lib/services/lead-summary";
 import { setLeadSettings } from "@/lib/services/settings";
@@ -216,6 +220,78 @@ describe("calls and results from the chat", () => {
     // Asking again later starts a new entry rather than reopening the closed one.
     await setLeadStage(chat.id, "CALL_BACK", "2099-01-15", manager);
     expect(await prisma.enquiry.count({ where: { kind: "LEAD" } })).toBe(2);
+  });
+});
+
+/* ---------- notes, no date, filters above the chats ---------- */
+
+describe("notes and customers without a date", () => {
+  const inDays = (n: number) => toDateParam(addDaysInZone(new Date(), n));
+
+  it("a note written in the chat shows in the chat and on Calls; a result without a note keeps the last one", async () => {
+    await deliver(message("m1", "919000000001", "Price?"));
+    const chat = await chatFor("9000000001");
+    await setLeadStage(chat.id, "CALL_BACK", "2099-01-15", manager, { note: "  Wants a 14 inch wig  " });
+    expect((await getChat(chat.id, manager))!.lead?.note).toMatchObject({ text: "Wants a 14 inch wig", byName: manager.name });
+    expect((await listEnquiries({ tab: "later" }, manager)).items[0].calls[0].note).toBe("Wants a 14 inch wig");
+    await setLeadStage(chat.id, "NO_ANSWER", null, manager, { note: "" });
+    expect((await getChat(chat.id, manager))!.lead?.note?.text).toBe("Wants a 14 inch wig");
+  });
+
+  it.each(["COMING", "WILL_CALL"] as const)("%s without a date waits in No date, comes to To call today after a month, and a bill closes it", async (result) => {
+    await deliver(message("m1", "919000000001", "Price?"));
+    const chat = await chatFor("9000000001");
+    await setLeadStage(chat.id, result, null, manager, { noDate: true });
+    const lead = await prisma.enquiry.findFirstOrThrow();
+    expect(lead).toMatchObject({ status: result, comingOn: null });
+    expect(lead.nextCallOn).toEqual(addMonthsInZone(startOfDayInZone(new Date()), 1));
+    expect(await callsTabCounts(manager)).toEqual({ today: 0, coming: 0, later: 0, nodate: 1, closed: 0 });
+    expect((await listEnquiries({ tab: "nodate" }, manager)).items.map((e) => e.id)).toEqual([lead.id]);
+
+    // The month is up today.
+    await prisma.enquiry.update({ where: { id: lead.id }, data: { nextCallOn: startOfDayInZone(new Date()) } });
+    expect(await callsTabCounts(manager)).toMatchObject({ today: 1, nodate: 0 });
+    expect((await listEnquiries({ tab: "today" }, manager)).items.map((e) => e.id)).toEqual([lead.id]);
+    expect((await buildLeadSummary("morning")).followUpsNext).toBe(1);
+
+    // Saying it again waits another month.
+    await setLeadStage(chat.id, result, null, manager, { noDate: true });
+    expect(await callsTabCounts(manager)).toMatchObject({ today: 0, nodate: 1 });
+
+    await bill("9000000001", "Priya");
+    expect((await prisma.enquiry.findFirstOrThrow()).status).toBe("VISITED");
+  });
+
+  it("a follow up still needs its date", async () => {
+    await deliver(message("m1", "919000000001", "Price?"));
+    const chat = await chatFor("9000000001");
+    await expect(setLeadStage(chat.id, "CALL_BACK", null, manager, { noDate: true })).rejects.toThrow(/when to call again/);
+    expect(await prisma.enquiry.count()).toBe(0);
+  });
+
+  it("Follow up, Coming and No date filter the chats, with matching counts", async () => {
+    const stages: [string, StageChoice, string | null][] = [
+      ["9000000001", "CALL_BACK", inDays(2)],
+      ["9000000002", "NO_ANSWER", null],
+      ["9000000003", "COMING", inDays(1)],
+      ["9000000004", "COMING", null],
+      ["9000000005", "WILL_CALL", null],
+      ["9000000006", "NOT_INTERESTED", null],
+    ];
+    for (const [i, [phone, result, date]] of stages.entries()) {
+      await deliver(message(`m${i}`, `91${phone}`, "Hi"));
+      await setLeadStage((await chatFor(phone)).id, result, date, manager, { noDate: !date });
+    }
+    await deliver(message("m9", "919000000009", "Hi"));
+    const phones = async (lead: LeadFilter) => (await listChats({ filter: "all", lead }, manager)).items.map((c) => phoneKey(c.phone)).sort();
+    expect(await phones("followup")).toEqual(["9000000001", "9000000002"]);
+    expect(await phones("coming")).toEqual(["9000000003"]);
+    expect(await phones("nodate")).toEqual(["9000000004", "9000000005"]);
+    expect(await leadFilterCounts(manager)).toEqual({ followup: 2, coming: 1, nodate: 2 });
+    expect(await inboxCounts(manager, new Date(), { lead: "nodate" })).toMatchObject({ all: 2, waiting: 2 });
+    // Together with dates and search.
+    expect(await leadFilterCounts(manager, { range: readRange({ from: "2020-01-01" }) })).toEqual({ followup: 0, coming: 0, nodate: 0 });
+    expect((await listChats({ filter: "all", lead: "nodate", search: "9000000005" }, manager)).total).toBe(1);
   });
 });
 

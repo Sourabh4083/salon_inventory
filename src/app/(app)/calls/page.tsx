@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { Suspense } from "react";
-import { CalendarClock, CheckCheck, PhoneCall, Store } from "lucide-react";
+import { CalendarClock, CheckCheck, CircleHelp, PhoneCall, Store } from "lucide-react";
 import { requirePermissionPage } from "@/lib/auth/guards";
 import { parsePaging } from "@/lib/paging";
 import { CALLS_TABS, callsTabCounts, listEnquiries, rollOverDueReplacements, type CallsTab } from "@/lib/services/enquiries";
@@ -17,6 +17,7 @@ const TABS: Record<CallsTab, { label: string; icon: React.ComponentType<{ classN
   today: { label: "To call today", icon: PhoneCall, empty: "Nobody to call right now. Add numbers above when new enquiries come in." },
   coming: { label: "Coming", icon: Store, empty: "Nobody has said they are coming yet." },
   later: { label: "Call later", icon: CalendarClock, empty: "No calls planned for later days." },
+  nodate: { label: "No date", icon: CircleHelp, empty: "Nobody without a date. People who say \"I will come\" or \"we will call you\" but give no day wait here for a month." },
   closed: { label: "Closed", icon: CheckCheck, empty: "Customers who visited or were not interested appear here." },
 };
 

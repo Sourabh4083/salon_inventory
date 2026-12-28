@@ -1,8 +1,7 @@
 "use client";
 
-import { Fragment, useEffect, useLayoutEffect, useMemo, useOptimistic, useRef, useState, useTransition } from "react";
+import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useOptimistic, useRef, useState, useTransition } from "react";
 import Link from "next/link";
-import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { toast } from "sonner";
 import {
   AlertCircle,
@@ -10,7 +9,6 @@ import {
   Check,
   CheckCheck,
   Bell,
-  CalendarDays,
   BellOff,
   Clock3,
   Megaphone,
@@ -26,7 +24,6 @@ import {
   Smartphone,
   UserRound,
   UsersRound,
-  X,
   Zap,
 } from "lucide-react";
 import type { ChatDTO, ChatMessageDTO, ChatRowDTO } from "@/lib/services/inbox";
@@ -34,9 +31,9 @@ import type { CampaignOption } from "@/lib/services/campaigns";
 import { LeadStageBar, StageChip } from "@/components/app/lead-stage";
 import { beep, setAlertsEnabled, useAlertsOn } from "@/components/app/unread-badge";
 import type { TemplateInfo } from "@/lib/whatsapp-api";
-import { clearWaitingAction, loadTemplatesAction, sendPhotoAction, sendReplyAction, sendTemplateAction, setChatEmployeesAction, setChatStatusAction } from "@/app/actions/inbox";
-import { setOffersAction } from "@/app/actions/broadcasts";
-import { toDateParam } from "@/lib/dates";
+import { clearWaitingAction, loadTemplatesAction, sendPhotoAction, sendTemplateAction, setChatEmployeesAction, setChatOffersAction, setChatStatusAction } from "@/app/actions/inbox";
+import { STOPPED_TEXT } from "@/lib/customer-messages";
+import { readRange } from "@/lib/inbox-params";
 import { formatDate, formatRelative } from "@/lib/format";
 import { shrinkPhoto } from "@/lib/shrink-photo";
 import { cn } from "@/lib/utils";
@@ -46,25 +43,6 @@ import { Textarea } from "@/components/ui/textarea";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { SourceChip } from "@/components/app/customers";
-
-/* ---------- Keeping the page fresh ---------- */
-
-/** New messages arrive through the webhook; re-read the page every few seconds while it is in view. */
-export function InboxAutoRefresh({ seconds = 8 }: { seconds?: number }) {
-  const router = useRouter();
-  useEffect(() => {
-    const tick = () => {
-      if (document.visibilityState === "visible") router.refresh();
-    };
-    const timer = setInterval(tick, seconds * 1000);
-    document.addEventListener("visibilitychange", tick);
-    return () => {
-      clearInterval(timer);
-      document.removeEventListener("visibilitychange", tick);
-    };
-  }, [router, seconds]);
-  return null;
-}
 
 /* ---------- Waiting, alerts, campaign filter ---------- */
 
@@ -119,23 +97,12 @@ export function AlertsButton({ className }: { className?: string }) {
 }
 
 /** Shows only one campaign's (or one ad's) chats. */
-export function CampaignFilter({ options, value }: { options: CampaignOption[]; value: string }) {
-  const router = useRouter();
-  const pathname = usePathname();
-  const params = useSearchParams();
-  const change = (v: string) => {
-    const next = new URLSearchParams(params.toString());
-    if (v) next.set("campaign", v);
-    else next.delete("campaign");
-    next.delete("n");
-    const qs = next.toString();
-    router.replace(qs ? `${pathname}?${qs}` : pathname, { scroll: false });
-  };
+export function CampaignFilter({ options, value, onChange }: { options: CampaignOption[]; value: string; onChange: (v: string) => void }) {
   return (
     <label className="flex items-center gap-2 text-xs text-muted-foreground">
       <Megaphone className="size-4 shrink-0" />
       <span className="sr-only">Campaign</span>
-      <select value={value} onChange={(e) => change(e.target.value)} className="h-9 min-w-0 flex-1 rounded-lg border bg-background px-2 text-sm text-foreground">
+      <select value={value} onChange={(e) => onChange(e.target.value)} className="h-9 min-w-0 flex-1 rounded-lg border bg-background px-2 text-sm text-foreground">
         <option value="">All chats</option>
         {options.map((c) =>
           c.key.startsWith("ad:") || c.ads.length < 2 ? (
@@ -158,56 +125,28 @@ export function CampaignFilter({ options, value }: { options: CampaignOption[]; 
   );
 }
 
-/** Shows only chats with a message on one day; the tabs then count that day's chats. */
-export function DateFilter({ value, today }: { value: string; today: string }) {
-  const router = useRouter();
-  const pathname = usePathname();
-  const params = useSearchParams();
-  const change = (v: string) => {
-    const next = new URLSearchParams(params.toString());
-    if (v) next.set("date", v);
-    else next.delete("date");
-    // A new day starts on All, and clearing it goes back to the usual list.
-    next.delete("filter");
-    next.delete("n");
-    const qs = next.toString();
-    router.replace(qs ? `${pathname}?${qs}` : pathname, { scroll: false });
-  };
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  // A short pause, so typing "12" does not jump to day 1 on the way. A year still being typed is ignored.
-  const onType = (v: string) => {
-    if (timer.current) clearTimeout(timer.current);
-    if (v === value || (v && (v < "2000-01-01" || v > today))) return;
-    timer.current = setTimeout(() => change(v), 600);
-  };
-  return (
-    <div className="flex items-center gap-2">
-      <CalendarDays className="size-4 shrink-0 text-muted-foreground" />
-      {/* Keyed by the day so clearing also empties a half-typed date. */}
-      <Input key={value} type="date" defaultValue={value} max={today} onChange={(e) => onType(e.target.value)} className="h-9 min-w-0 flex-1" aria-label="Show chats from this date" />
-      {value ? (
-        <Button variant="ghost" size="sm" className="h-9" onClick={() => change("")}>
-          <X /> All dates
-        </Button>
-      ) : null}
-    </div>
-  );
-}
-
 /* ---------- Chat list ---------- */
 
 const timeOf = (iso: string) => new Date(iso).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit", timeZone: "Asia/Kolkata" });
 
-export function ChatList({ chats, activeId, query }: { chats: ChatRowDTO[]; activeId?: string; query: string }) {
-  if (!chats.length) return null;
+/** Memoized: typing a reply or a new message in the open chat does not redraw the list. */
+export const ChatList = memo(function ChatList({ chats, activeId, query, onOpen }: { chats: ChatRowDTO[]; activeId: string | null; query: string; onOpen: (id: string) => void }) {
   return (
     <ul className="divide-y">
       {chats.map((c) => {
         const active = c.id === activeId;
+        // The open chat is being read.
+        const unread = active ? 0 : c.unread;
         return (
           <li key={c.id}>
-            <Link
+            {/* A real link, so it can be opened in a new tab; a plain tap only swaps the chat. */}
+            <a
               href={`/inbox/${c.id}${query}`}
+              onClick={(e) => {
+                if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                e.preventDefault();
+                onOpen(c.id);
+              }}
               aria-current={active ? "page" : undefined}
               className={cn("flex gap-3 px-3 py-3 transition-colors", active ? "bg-primary/10" : "hover:bg-muted/60")}
             >
@@ -216,15 +155,15 @@ export function ChatList({ chats, activeId, query }: { chats: ChatRowDTO[]; acti
               </span>
               <span className="min-w-0 flex-1">
                 <span className="flex items-baseline gap-2">
-                  <span className={cn("truncate text-sm", c.unread ? "font-semibold" : "font-medium")}>{c.name ?? c.phone}</span>
-                  <span className={cn("ml-auto shrink-0 text-xs tabular-nums", c.unread ? "font-semibold text-emerald-700 dark:text-emerald-400" : "text-muted-foreground")}>
+                  <span className={cn("truncate text-sm", unread ? "font-semibold" : "font-medium")}>{c.name ?? c.phone}</span>
+                  <span className={cn("ml-auto shrink-0 text-xs tabular-nums", unread ? "font-semibold text-emerald-700 dark:text-emerald-400" : "text-muted-foreground")}>
                     {formatRelative(c.lastMessageAt)}
                   </span>
                 </span>
                 <span className="mt-0.5 flex items-center gap-2">
-                  <span className={cn("truncate text-[13px]", c.unread ? "text-foreground" : "text-muted-foreground")}>{c.preview ?? ""}</span>
-                  {c.unread ? (
-                    <span className="ml-auto inline-flex min-w-5 shrink-0 items-center justify-center rounded-full bg-emerald-600 px-1.5 text-[11px] font-semibold text-white tabular-nums">{c.unread}</span>
+                  <span className={cn("truncate text-[13px]", unread ? "text-foreground" : "text-muted-foreground")}>{c.preview ?? ""}</span>
+                  {unread ? (
+                    <span className="ml-auto inline-flex min-w-5 shrink-0 items-center justify-center rounded-full bg-emerald-600 px-1.5 text-[11px] font-semibold text-white tabular-nums">{unread}</span>
                   ) : null}
                 </span>
                 {c.employeeNames.length || c.status === "DONE" || c.awaitingSince || c.lead || c.campaign ? (
@@ -245,13 +184,13 @@ export function ChatList({ chats, activeId, query }: { chats: ChatRowDTO[]; acti
                   </span>
                 ) : null}
               </span>
-            </Link>
+            </a>
           </li>
         );
       })}
     </ul>
   );
-}
+});
 
 /* ---------- Messages ---------- */
 
@@ -323,23 +262,26 @@ function dayKey(iso: string) {
   return formatDate(iso);
 }
 
-function Messages({ messages, more, day }: { messages: ChatMessageDTO[]; more: boolean; day: string | null }) {
+function Messages({ messages, more, range }: { messages: ChatMessageDTO[]; more: boolean; range: string }) {
   const dayStart = useRef<HTMLParagraphElement>(null);
-  // The first message of the day picked in the list (none if they did not write that day).
-  const dayFirstId = day ? messages.find((m) => toDateParam(new Date(m.at)) === day)?.id : undefined;
+  // The first message in the dates picked in the list (none if they did not write then).
+  const picked = range ? readRange(Object.fromEntries(new URLSearchParams(range))) : null;
+  const dayFirstId = picked ? messages.find((m) => new Date(m.at) >= picked.from && new Date(m.at) <= picked.to)?.id : undefined;
   const end = useRef<HTMLDivElement>(null);
   const box = useRef<HTMLDivElement>(null);
-  const lastId = messages.at(-1)?.id;
+  const last = messages.at(-1);
+  const lastId = last?.id;
+  const justSent = last?.status === "PENDING";
   const first = useRef(true);
-  // Jump to the newest message (or the picked day) on open, and follow new ones if the reader is near the bottom.
+  // Jump to the newest message (or the picked dates) on open, then follow our own replies, and new ones if the reader is near the bottom.
   useLayoutEffect(() => {
     const el = box.current;
     if (!el) return;
     const near = el.scrollHeight - el.scrollTop - el.clientHeight < 200;
     if (first.current && dayStart.current) dayStart.current.scrollIntoView({ block: "start" });
-    else if (first.current || near) end.current?.scrollIntoView({ block: "end" });
+    else if (first.current || near || justSent) end.current?.scrollIntoView({ block: "end" });
     first.current = false;
-  }, [lastId]);
+  }, [lastId, justSent]);
   return (
     <div ref={box} className="flex-1 space-y-2 overflow-y-auto bg-muted/40 px-3 py-4 sm:px-5">
       {more ? <p className="text-center text-xs text-muted-foreground">Older messages are not shown.</p> : null}
@@ -362,11 +304,8 @@ function Messages({ messages, more, day }: { messages: ChatMessageDTO[]; more: b
 /** customer: null until they have a bill (the Customers page lists billed customers only). */
 type ChatLinks = { bill: string | null; customer: string | null };
 
-function ChatHeader({ chat, offersOff, employees, links, canTrack }: { chat: ChatDTO; offersOff: boolean; employees: { id: string; name: string }[]; links: ChatLinks; canTrack: boolean }) {
-  const router = useRouter();
+function ChatHeader({ chat, messagesStopped, employees, links, canTrack, onChanged, onBack }: { chat: ChatDTO; messagesStopped: boolean; employees: { id: string; name: string }[]; links: ChatLinks; canTrack: boolean; onChanged: () => Promise<void>; onBack: () => void }) {
   const [pending, start] = useTransition();
-  // Back to the same list: date, filter and search are kept.
-  const search = useSearchParams().toString();
   const [picking, setPicking] = useState(false);
   const [ids, setIds] = useOptimistic(chat.employeeIds);
 
@@ -375,16 +314,16 @@ function ChatHeader({ chat, offersOff, employees, links, canTrack }: { chat: Cha
       const res = await setChatStatusAction(chat.id, status);
       if (!res.ok) return void toast.error(res.error);
       toast.success(status === "DONE" ? "Marked done. It opens again when they write." : "Chat reopened.");
-      if (status === "DONE") router.push("/inbox");
-      else router.refresh();
+      await onChanged();
+      if (status === "DONE") onBack();
     });
 
-  const toggleOffers = () =>
+  const toggleMessages = () =>
     start(async () => {
-      const res = await setOffersAction(chat.phone, offersOff);
+      const res = await setChatOffersAction(chat.phone, messagesStopped);
       if (!res.ok) return void toast.error(res.error);
-      toast.success(offersOff ? "Offers on: they are included in bulk messages again." : "Offers off: bulk messages skip them.");
-      router.refresh();
+      toast.success(messagesStopped ? "Messages on: they get offers, reminders and templates again." : "Messages off: no offers, reminders or templates.");
+      await onChanged();
     });
 
   const noReply = () =>
@@ -392,7 +331,7 @@ function ChatHeader({ chat, offersOff, employees, links, canTrack }: { chat: Cha
       const res = await clearWaitingAction(chat.id);
       if (!res.ok) return void toast.error(res.error);
       toast.success("No longer waiting.");
-      router.refresh();
+      await onChanged();
     });
 
   const toggle = (id: string) => {
@@ -401,14 +340,14 @@ function ChatHeader({ chat, offersOff, employees, links, canTrack }: { chat: Cha
       setIds(next);
       const res = await setChatEmployeesAction(chat.id, next);
       if (!res.ok) toast.error(res.error);
-      else router.refresh();
+      else await onChanged();
     });
   };
 
   return (
     <div className="border-b bg-background px-3 py-2.5 sm:px-4">
       <div className="flex items-center gap-2">
-        <Button variant="ghost" size="icon-lg" className="size-10 md:hidden" aria-label="Back to chats" render={<Link href={search ? `/inbox?${search}` : "/inbox"} />}>
+        <Button variant="ghost" size="icon-lg" className="size-10 md:hidden" aria-label="Back to chats" onClick={onBack}>
           <ArrowLeft className="size-5" />
         </Button>
         <div className="min-w-0 flex-1">
@@ -416,7 +355,7 @@ function ChatHeader({ chat, offersOff, employees, links, canTrack }: { chat: Cha
           <p className="flex items-center gap-2 truncate text-xs text-muted-foreground">
             {chat.name ? <span className="tabular-nums">{chat.phone}</span> : null}
             <SourceChip source={chat.source} adHeadline={chat.adHeadline} className="hidden sm:inline-flex" />
-            {offersOff ? <span>No offers</span> : null}
+            {messagesStopped ? <span>Messages stopped</span> : null}
           </p>
         </div>
         <Button variant="outline" size="sm" className="h-9" onClick={() => setPicking((v) => !v)} aria-expanded={picking}>
@@ -437,8 +376,8 @@ function ChatHeader({ chat, offersOff, employees, links, canTrack }: { chat: Cha
               <EllipsisVertical className="size-5" />
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="w-52">
-              <DropdownMenuItem onClick={toggleOffers} disabled={pending}>
-                <Megaphone /> {offersOff ? "Turn offers on" : "Turn offers off"}
+              <DropdownMenuItem onClick={toggleMessages} disabled={pending}>
+                <Megaphone /> {messagesStopped ? "Turn messages on" : "Turn messages off"}
               </DropdownMenuItem>
               {links.bill ? (
                 <DropdownMenuItem render={<Link href={links.bill} />}>
@@ -462,7 +401,7 @@ function ChatHeader({ chat, offersOff, employees, links, canTrack }: { chat: Cha
         </div>
       ) : null}
       <div className="mt-2">
-        <LeadStageBar key={chat.id} chatId={chat.id} phone={chat.phone} lead={chat.lead} canTrack={canTrack} />
+        <LeadStageBar key={chat.id} chatId={chat.id} phone={chat.phone} lead={chat.lead} canTrack={canTrack} onChanged={onChanged} />
       </div>
       {picking ? (
         <div className="mt-2.5 space-y-1.5">
@@ -503,8 +442,7 @@ function untilText(iso: string) {
 }
 
 /** Mounted afresh for each picked photo (keyed by the caller). */
-function PhotoDialog({ chatId, file, onClose }: { chatId: string; file: File; onClose: () => void }) {
-  const router = useRouter();
+function PhotoDialog({ chatId, file, onClose, onChanged }: { chatId: string; file: File; onClose: () => void; onChanged: () => Promise<void> }) {
   const [caption, setCaption] = useState("");
   const [pending, start] = useTransition();
   const url = useMemo(() => URL.createObjectURL(file), [file]);
@@ -519,9 +457,9 @@ function PhotoDialog({ chatId, file, onClose }: { chatId: string; file: File; on
         form.append("photo", photo);
         form.append("caption", caption);
         const res = await sendPhotoAction(form);
+        void onChanged();
         if (!res.ok) return void toast.error(res.error);
         onClose();
-        router.refresh();
       } catch (err) {
         toast.error(err instanceof Error ? err.message : "Could not send the photo.");
       }
@@ -549,8 +487,7 @@ function PhotoDialog({ chatId, file, onClose }: { chatId: string; file: File; on
   );
 }
 
-function TemplateDialog({ chat, open, onClose }: { chat: ChatDTO; open: boolean; onClose: () => void }) {
-  const router = useRouter();
+function TemplateDialog({ chat, open, onClose, onChanged }: { chat: ChatDTO; open: boolean; onClose: () => void; onChanged: () => Promise<void> }) {
   const [templates, setTemplates] = useState<TemplateInfo[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [picked, setPicked] = useState<TemplateInfo | null>(null);
@@ -577,11 +514,11 @@ function TemplateDialog({ chat, open, onClose }: { chat: ChatDTO; open: boolean;
     start(async () => {
       if (!picked) return;
       const res = await sendTemplateAction(chat.id, picked.name, picked.language, values);
+      void onChanged();
       if (!res.ok) return void toast.error(res.error);
       toast.success("Template sent.");
       setPicked(null);
       onClose();
-      router.refresh();
     });
 
   return (
@@ -655,33 +592,39 @@ function TemplateDialog({ chat, open, onClose }: { chat: ChatDTO; open: boolean;
   );
 }
 
-function ReplyBox({ chat, quickReplies, canSend }: { chat: ChatDTO; quickReplies: string[]; canSend: boolean }) {
-  const router = useRouter();
-  const [text, setText] = useState("");
-  const [pending, start] = useTransition();
+type Send = (chatId: string, text: string) => Promise<string | null>;
+
+function ReplyBox({ chat, messagesStopped, quickReplies, canSend, drafts, onSend, onChanged }: { chat: ChatDTO; messagesStopped: boolean; quickReplies: string[]; canSend: boolean; drafts: Map<string, string>; onSend: Send; onChanged: () => Promise<void> }) {
+  const [text, setTextState] = useState(() => drafts.get(chat.id) ?? "");
+  // Unsent text waits here while another chat is open.
+  const setText = (v: string) => {
+    drafts.set(chat.id, v);
+    setTextState(v);
+  };
   const [photo, setPhoto] = useState<File | null>(null);
   const [templatesOpen, setTemplatesOpen] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
 
-  const send = () => {
+  // The message shows in the chat at once; the box is free for the next one.
+  const send = async () => {
     const body = text.trim();
-    if (!body || pending) return;
-    start(async () => {
-      const res = await sendReplyAction(chat.id, body);
-      if (!res.ok) {
-        toast.error(res.error);
-        router.refresh();
-        return;
-      }
-      setText("");
-      router.refresh();
-      input.current?.focus();
-    });
+    if (!body) return;
+    setText("");
+    input.current?.focus();
+    const error = await onSend(chat.id, body);
+    if (!error) return;
+    toast.error(error);
+    // Not sent: the words come back, unless something new was typed meanwhile.
+    if (!drafts.get(chat.id)) setText(body);
   };
 
   if (!canSend) {
     return <p className="border-t bg-background px-4 py-3 text-sm text-muted-foreground">Replying is not set up yet: the WhatsApp access token and phone number id are missing.</p>;
+  }
+
+  if (!chat.replyUntil && messagesStopped) {
+    return <p className="border-t bg-background px-4 py-3 text-sm text-muted-foreground">{STOPPED_TEXT} You can answer here if they write again.</p>;
   }
 
   if (!chat.replyUntil) {
@@ -693,13 +636,14 @@ function ReplyBox({ chat, quickReplies, canSend }: { chat: ChatDTO; quickReplies
         <Button className="h-11" onClick={() => setTemplatesOpen(true)}>
           <MessageSquareText /> Choose a template
         </Button>
-        <TemplateDialog chat={chat} open={templatesOpen} onClose={() => setTemplatesOpen(false)} />
+        <TemplateDialog chat={chat} open={templatesOpen} onClose={() => setTemplatesOpen(false)} onChanged={onChanged} />
       </div>
     );
   }
 
   return (
     <div className="border-t bg-background px-2 py-2 sm:px-3">
+      {messagesStopped ? <p className="px-1 pb-1.5 text-xs font-medium text-muted-foreground">{STOPPED_TEXT} Write only to answer them.</p> : null}
       <div className="flex items-end gap-1.5">
         {quickReplies.length ? (
           <DropdownMenu>
@@ -711,7 +655,7 @@ function ReplyBox({ chat, quickReplies, canSend }: { chat: ChatDTO; quickReplies
                 <DropdownMenuItem
                   key={i}
                   onClick={() => {
-                    setText((t) => (t.trim() ? `${t.trimEnd()}\n${q}` : q));
+                    setText(text.trim() ? `${text.trimEnd()}\n${q}` : q);
                     input.current?.focus();
                   }}
                 >
@@ -743,7 +687,7 @@ function ReplyBox({ chat, quickReplies, canSend }: { chat: ChatDTO; quickReplies
             // Enter sends on a computer; on a phone the keyboard's Enter adds a new line.
             if (e.key === "Enter" && !e.shiftKey && !window.matchMedia("(pointer: coarse)").matches) {
               e.preventDefault();
-              send();
+              void send();
             }
           }}
           rows={1}
@@ -752,12 +696,12 @@ function ReplyBox({ chat, quickReplies, canSend }: { chat: ChatDTO; quickReplies
           aria-label="Reply"
           className="max-h-40 min-h-11 flex-1 resize-none py-2.5"
         />
-        <Button size="icon-lg" className="size-11 shrink-0 rounded-full" onClick={send} disabled={pending || !text.trim()} aria-label="Send">
-          {pending ? <LoaderCircle className="animate-spin" /> : <Send className="size-5" />}
+        <Button size="icon-lg" className="size-11 shrink-0 rounded-full" onClick={() => void send()} disabled={!text.trim()} aria-label="Send">
+          <Send className="size-5" />
         </Button>
       </div>
-      <p className="px-1 pt-1 text-[11px] text-muted-foreground">Free replies until {untilText(chat.replyUntil)}. After that, only a template.</p>
-      {photo ? <PhotoDialog key={`${photo.name}-${photo.size}-${photo.lastModified}`} chatId={chat.id} file={photo} onClose={() => setPhoto(null)} /> : null}
+      <p className="px-1 pt-1 text-[11px] text-muted-foreground">Free replies until {untilText(chat.replyUntil)}.{messagesStopped ? "" : " After that, only a template."}</p>
+      {photo ? <PhotoDialog key={`${photo.name}-${photo.size}-${photo.lastModified}`} chatId={chat.id} file={photo} onClose={() => setPhoto(null)} onChanged={onChanged} /> : null}
     </div>
   );
 }
@@ -766,31 +710,46 @@ function ReplyBox({ chat, quickReplies, canSend }: { chat: ChatDTO; quickReplies
 
 export function ChatView({
   chat,
-  offersOff,
-  day,
+  messages,
+  messagesStopped,
+  range,
   employees,
   quickReplies,
   canSend,
   links,
   canTrack,
+  drafts,
+  onSend,
+  onChanged,
+  onBack,
 }: {
   chat: ChatDTO;
-  /** They want no bulk messages. */
-  offersOff: boolean;
-  /** The day picked in the list (YYYY-MM-DD): the chat opens there. */
-  day: string | null;
+  /** The chat's messages plus replies still on their way. */
+  messages: ChatMessageDTO[];
+  /** They asked to stop messages: only typed answers, no templates. */
+  messagesStopped: boolean;
+  /** The dates picked in the list ("from=...&to=..." or ""): the chat opens there. */
+  range: string;
   employees: { id: string; name: string }[];
   quickReplies: string[];
   canSend: boolean;
   links: ChatLinks;
   /** May add a lead (Calls permission). */
   canTrack: boolean;
+  /** Unsent text per chat. */
+  drafts: Map<string, string>;
+  /** Sends a reply; gives back the error, or null when it went. */
+  onSend: Send;
+  /** Re-reads the list and this chat after a change. */
+  onChanged: () => Promise<void>;
+  /** Back to the list. */
+  onBack: () => void;
 }) {
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <ChatHeader chat={chat} offersOff={offersOff} employees={employees} links={links} canTrack={canTrack} />
-      <Messages key={`${chat.id} ${day ?? ""}`} messages={chat.messages} more={chat.more} day={day} />
-      <ReplyBox key={chat.id} chat={chat} quickReplies={quickReplies} canSend={canSend} />
+      <ChatHeader key={`header-${chat.id}`} chat={chat} messagesStopped={messagesStopped} employees={employees} links={links} canTrack={canTrack} onChanged={onChanged} onBack={onBack} />
+      <Messages key={`${chat.id} ${range}`} messages={messages} more={chat.more} range={range} />
+      <ReplyBox key={chat.id} chat={chat} messagesStopped={messagesStopped} quickReplies={quickReplies} canSend={canSend} drafts={drafts} onSend={onSend} onChanged={onChanged} />
     </div>
   );
 }

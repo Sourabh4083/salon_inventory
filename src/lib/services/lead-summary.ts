@@ -38,11 +38,12 @@ export async function buildLeadSummary(slot: SummarySlot, now = new Date()): Pro
   for (const f of firstIn) {
     if (await prisma.chatMessage.count({ where: { chatId: f.chatId, direction: "OUT", broadcastId: null, at: { gte: f._min.at!, lte: now } } })) replied++;
   }
+  // "Coming" has a nextCallOn only when no date was given: to be asked again that day.
   const [waiting, late, comingNext, followUpsNext] = await Promise.all([
     prisma.chat.count({ where: { awaitingSince: { not: null } } }),
     prisma.chat.count({ where: { replyDueAt: { lte: now } } }),
     prisma.enquiry.count({ where: { kind: "LEAD", status: "COMING", comingOn: { gte: day, lt: dayEnd } } }),
-    prisma.enquiry.count({ where: { kind: "LEAD", status: { in: ["CALL_BACK", "NO_ANSWER"] }, nextCallOn: { gte: day, lt: dayEnd } } }),
+    prisma.enquiry.count({ where: { kind: "LEAD", status: { in: ["CALL_BACK", "NO_ANSWER", "WILL_CALL", "COMING"] }, nextCallOn: { gte: day, lt: dayEnd } } }),
   ]);
   const when = slot === "morning" ? "today" : "tomorrow";
   const leads = firstIn.length;

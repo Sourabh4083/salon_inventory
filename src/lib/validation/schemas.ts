@@ -651,7 +651,7 @@ export const enquiryEditSchema = z.object({
 export type EnquiryEditInput = z.input<typeof enquiryEditSchema>;
 export type EnquiryEditData = z.output<typeof enquiryEditSchema>;
 
-export const CALL_RESULTS = ["COMING", "CALL_BACK", "NO_ANSWER", "NOT_INTERESTED"] as const;
+export const CALL_RESULTS = ["COMING", "CALL_BACK", "WILL_CALL", "NO_ANSWER", "NOT_INTERESTED"] as const;
 
 export const callLogSchema = z
   .object({
@@ -659,12 +659,14 @@ export const callLogSchema = z
     result: z.enum(CALL_RESULTS, { message: "Pick what the customer said." }),
     /** The day they will come (COMING) or when to call again (CALL_BACK). */
     date: optionalDateInput,
+    /** COMING: they gave no day. */
+    noDate: z.boolean().default(false),
     note: optionalText(300),
     name: optionalText(120),
     interest: optionalText(200),
   })
   .superRefine((v, ctx) => {
-    if (v.result === "COMING" && !v.date) ctx.addIssue({ code: "custom", path: ["date"], message: "Pick the day they will come." });
+    if (v.result === "COMING" && !v.date && !v.noDate) ctx.addIssue({ code: "custom", path: ["date"], message: "Pick the day they will come." });
     if (v.result === "CALL_BACK" && !v.date) ctx.addIssue({ code: "custom", path: ["date"], message: "Pick when to call again." });
   });
 export type CallLogInput = z.input<typeof callLogSchema>;

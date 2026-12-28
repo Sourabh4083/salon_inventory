@@ -109,6 +109,9 @@ async function check() {
   }
 }
 
+/** Re-counts now, e.g. after a chat was read. */
+export const refreshAlerts = check;
+
 function subscribe(listener: () => void) {
   listeners.add(listener);
   if (!timer) {
